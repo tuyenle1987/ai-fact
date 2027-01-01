@@ -5,10 +5,9 @@ FROM ghcr.io/astral-sh/uv:0.12.13 AS uv
 FROM ubuntu:24.04
 # Ubuntu's own Python 3.12 (CI's is uv's), and git from the git-core PPA, the 2.56 CI has: Ubuntu's git 2.43
 # runs no hook named in config and reads no multi-pack-index chain, which the git connector's tests plant.
-# perl for the system shasum that install.sh's test runs.
 RUN apt-get update && apt-get install -y --no-install-recommends software-properties-common \
   && add-apt-repository -y ppa:git-core/ppa \
-  && apt-get install -y --no-install-recommends python3 git make perl \
+  && apt-get install -y --no-install-recommends python3 git make \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm

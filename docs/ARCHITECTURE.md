@@ -34,9 +34,10 @@ tests/
   conftest.py       the sandbox every test runs in
   fakes/fake_claude.py  the fake `claude` every test uses
   unit/  integration/
+  linux/            the Linux container for `make check-linux`, and the fresh-box install check
 .github/            CI (workflows/ci.yml) and Dependabot
 Makefile            the CI gates, for running them before a push
-install.sh          the macOS install: uv and Node when missing, the page, the command, then the server
+install.sh          the macOS and Linux install: uv and Node when missing, the page, the command, then the server
 ```
 
 ## The data dir
@@ -360,10 +361,12 @@ with a tmp HOME and a tmp `AI_FACT_HOME`, the fake claude on `AI_FACT_CLAUDE`, a
 starts a `claude` outside its own tmp folder. That guard sees only what Python starts itself, so
 a `claude` and a `curl` that refuse to run come on PATH right after the fakes: a shell that
 misses a fake stops there, and the test fails. No test calls the network or the real claude. `tests/integration/test_install_script.py` runs `install.sh` with bash in a tmp HOME,
-against fakes of every outside tool it calls: uname, curl, uv, node, npm, ai-fact and open, and
-claude and brew, whose fakes refuse to run. The rest (tar, shasum, grep, mkdir and the like) are
-the system's own, tar and shasum behind fakes that log the call, so on Linux it needs `shasum`,
-which comes with the full perl package. The fake claude's modes (`FAKE_CLAUDE_MODE=echo|fail`,
+as a fresh Mac and, with uname saying Linux, a fresh Linux box, against fakes of every outside tool
+it calls: uname, curl, uv, node, npm, ai-fact, open and xdg-open, and claude and brew, whose fakes
+refuse to run. The rest (tar, sha256sum, grep, mkdir and the like) are the system's own, tar and
+sha256sum behind fakes that log the call, and the fake shasum, which the Mac's run calls as
+`shasum -a 256`, runs sha256sum too: Linux has it, and a recent Mac has it in /sbin. The fake
+claude's modes (`FAKE_CLAUDE_MODE=echo|fail`,
 the default answers, its version, sign-in status and sign-in) are documented at the top of
 `tests/fakes/fake_claude.py`.
 
@@ -381,3 +384,9 @@ runs them all. CI (`.github/workflows/ci.yml`) runs them on every push to main a
 request, plus the Python suite on the lowest dependency versions pyproject.toml allows.
 `make check-linux` runs the same checks in a Linux container (`tests/linux/Dockerfile`), and
 needs Docker.
+
+`make check-install-linux` (not in `make check` or CI) runs `tests/linux/fresh-install.sh`: it
+streams the copy's files, as an unzipped download holds them, into a stock ubuntu:24.04 container
+and runs `install.sh` there as its user, from the stop for the missing curl to the running server,
+which it then checks from inside the container. It needs Docker and the network, and takes a few
+minutes.

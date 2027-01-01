@@ -19,7 +19,7 @@ Code reads and runs `claude -p`. One source of truth, thin backend.
 
 ## Setup
 
-On macOS, from a clone or an unzipped download:
+On macOS or Linux, from a clone or an unzipped download:
 
 ```sh
 ./install.sh
@@ -29,14 +29,17 @@ It installs only what is missing, each from its own source:
 
 - **uv**, through [its official installer](https://docs.astral.sh/uv/getting-started/installation/).
   uv adds a PATH line to your shell's startup file, so a new terminal finds `uv` and `ai-fact`.
-- **Node 24** from nodejs.org, only when your Node is missing or older than 22. It is checked
-  against nodejs.org's SHA-256 checksums before it is unpacked, kept in
-  `~/Library/Caches/ai-fact/node`, and used only to build the page.
+- **Node 24** from nodejs.org, only when your Node is missing, older than 22 or without npm. It
+  is checked against nodejs.org's SHA-256 checksums before it is unpacked, kept in
+  `~/Library/Caches/ai-fact/node` on macOS and `~/.cache/ai-fact/node` on Linux (in
+  `$XDG_CACHE_HOME` when that is set), and used only to build the page.
 
 Then it builds the page, installs the `ai-fact` command with uv, runs `ai-fact setup`, and starts
-ai-fact, which opens in your browser. There the advisor next to the Main Hall finishes the
-setup: it installs Claude Code with Claude's official installer and asks you to sign in to your
-Claude account (see [Advisor](#advisor)). Keep the window open while ai-fact runs: Ctrl+C in it
+ai-fact, which opens in your browser (on Linux, when no browser opens, go to the address it prints).
+There the advisor next to the Main Hall finishes the setup: it installs Claude Code with Claude's
+official installer and asks you to sign in to your Claude account (see [Advisor](#advisor)). On
+Linux, install Claude Code by hand instead, as [its setup page](https://code.claude.com/docs/en/setup)
+says, then sign in with `claude auth login`. Keep the window open while ai-fact runs: Ctrl+C in it
 stops ai-fact. Next time, start it with `ai-fact serve --open`.
 
 It is safe to re-run. A re-run downloads only what is still missing and builds the page and the

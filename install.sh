@@ -1,15 +1,27 @@
 #!/bin/bash
-# ai-fact's install for macOS, from a clone or an unzipped download. It fetches uv only when it is missing, and Node
-# only when this Mac's is missing or older than 22; the page, the ai-fact command and its data folder are set up on
-# every run, so a re-run is safe. Then it opens the page, starting ai-fact unless one is running, or stops when
-# another app has the port; there the advisor installs Claude Code.
+# ai-fact's install for macOS and Linux, from a clone or an unzipped download. It fetches uv only when it is missing,
+# and Node only when this machine's is missing, older than 22 or without npm; the page, the ai-fact command and its
+# data folder are set up on every run, so a re-run is safe. Then it opens the page, starting ai-fact unless one is
+# running, or stops when another app has the port; on macOS the advisor there installs Claude Code.
 set -euo pipefail
 
-echo "==> Checking this is macOS"
-if [ "$(uname -s)" != Darwin ]; then
-  echo "ai-fact's install script supports macOS only for now." >&2
+echo "==> Checking for curl"
+if ! command -v curl >/dev/null; then
+  echo "curl is not installed, and ai-fact's install script downloads uv and Node with it: nothing was installed." >&2
+  echo "Install curl, then run ./install.sh again. For example, on Ubuntu or Debian (as root, leave out sudo):" >&2
+  echo "sudo apt-get update && sudo apt-get install -y curl" >&2
   exit 1
 fi
+
+echo "==> Checking this is macOS or Linux"
+case "$(uname -s)" in # os: nodejs.org's name for this system's builds
+  Darwin) os=darwin box=Mac cache="$HOME/Library/Caches" ;;
+  Linux) os=linux box=machine cache="${XDG_CACHE_HOME:-$HOME/.cache}" ;;
+  *)
+    echo "ai-fact's install script supports macOS and Linux only for now." >&2
+    exit 1
+    ;;
+esac
 
 echo "==> Working in the script's folder"
 cd "$(dirname "$0")"
@@ -29,26 +41,28 @@ fi
 uv=$(have uv) || die "uv is not installed: see https://docs.astral.sh/uv/getting-started/installation/"
 
 echo "==> Node 22 or later, to build the page"
-node_ok() { # $1, or the node on PATH, runs and is 22 or later
+node_ok() { # $1, or the node on PATH with an npm there too, runs and is 22 or later
   local v
+  # Ubuntu's nodejs package has no npm, which the build needs: without it, the download brings its own
+  [ -n "${1:-}" ] || command -v npm >/dev/null || return 1
   v=$("${1:-node}" -v 2>/dev/null) || return 1
   v=${v#v}
   [ "${v%%.*}" -ge 22 ] 2>/dev/null
 }
-node_dir="$HOME/Library/Caches/ai-fact/node"
+node_dir="$cache/ai-fact/node"
 build_path=$PATH
 if ! node_ok; then
   if ! node_ok "$node_dir/bin/node"; then
     case "$(uname -m)" in
-      arm64) arch=arm64 ;;
+      arm64 | aarch64) arch=arm64 ;;
       x86_64) arch=x64 ;;
-      *) die "no Node download for this Mac's CPU ($(uname -m)): get Node 22 or later from https://nodejs.org" ;;
+      *) die "no Node download for this $box's CPU ($(uname -m)): get Node 22 or later from https://nodejs.org" ;;
     esac
     base=https://nodejs.org/dist/latest-v24.x
     echo "    Downloading Node 24 from nodejs.org into $node_dir"
     sums=$(curl -fsSL "$base/SHASUMS256.txt") || die "could not download $base/SHASUMS256.txt"
-    line=$(printf '%s\n' "$sums" | grep -m 1 -E "^[0-9a-f]{64}  node-v24\.[0-9]+\.[0-9]+-darwin-$arch\.tar\.gz\$") ||
-      die "$base/SHASUMS256.txt has no checksum for Node's darwin-$arch .tar.gz: nothing was downloaded"
+    line=$(printf '%s\n' "$sums" | grep -m 1 -E "^[0-9a-f]{64}  node-v24\.[0-9]+\.[0-9]+-$os-$arch\.tar\.gz\$") ||
+      die "$base/SHASUMS256.txt has no checksum for Node's $os-$arch .tar.gz: nothing was downloaded"
     name=${line##* }
     tgz="$node_dir.tar.gz"
     mkdir -p "${node_dir%/*}"
@@ -57,7 +71,12 @@ if ! node_ok; then
       rm -f "$tgz"
       die "could not download $base/$name"
     }
-    got=$(shasum -a 256 "$tgz")
+    # perl's shasum is on every Mac, not on every Linux box, where coreutils has sha256sum
+    if [ "$os" = darwin ]; then
+      got=$(shasum -a 256 "$tgz")
+    else
+      got=$(sha256sum "$tgz")
+    fi
     if [ "${got%% *}" != "${line%% *}" ]; then
       rm -f "$tgz"
       die "$name does not match its checksum in SHASUMS256.txt: it was deleted and nothing was extracted"
@@ -107,13 +126,27 @@ on6=0 && ask ::1 "$port" || on6=$?
 if [ "$on4" -gt 1 ] || [ "$on6" != 1 ]; then
   die "port $port is in use by another app: run PORT=<free port> ./install.sh"
 fi
+opener=open # what opens the page: on Linux xdg-open, and a box without one gets the URL to open instead
+[ "$os" = darwin ] || opener=$(command -v xdg-open || true)
 if [ "$on4" = 0 ]; then
-  echo "    ai-fact is already running at $url: opening it."
+  if [ -n "$opener" ]; then
+    echo "    ai-fact is already running at $url: opening it."
+  else
+    echo "    ai-fact is already running at $url: open it in your browser."
+  fi
   echo "    To run this version, stop that one (Ctrl+C in its window) and start it again: ai-fact serve --open"
-  open "$url" || echo "    Could not open a browser: go to $url"
+  [ -z "$opener" ] || "$opener" "$url" || echo "    Could not open a browser: go to $url"
   exit 0
 fi
-echo "    ai-fact runs at $url and opens in your browser."
+if [ "$os" = darwin ]; then
+  echo "    ai-fact runs at $url and opens in your browser."
+else # on a box without a browser, serve --open opens nothing
+  echo "    ai-fact runs at $url: open it in your browser."
+fi
 echo "    Keep this window open while you use it: Ctrl+C here stops it."
-echo "    The advisor in the page finishes the setup: it installs Claude Code and asks you to sign in."
+if [ "$os" = darwin ]; then
+  echo "    The advisor in the page finishes the setup: it installs Claude Code and asks you to sign in."
+else # the advisor installs Claude Code on macOS only
+  echo "    Install Claude Code by hand, as https://code.claude.com/docs/en/setup says, then sign in: claude auth login"
+fi
 exec "$bin/ai-fact" serve --open

@@ -1,7 +1,7 @@
 """install.sh, run by bash from a copy in a tmp folder, with a tmp HOME, a clean environment and every outside tool
-it calls faked; tar and shasum are the system's own behind a fake that logs the call. PATH is the fakes, then /usr/bin
-and /bin less those names, as on a fresh Mac. Each fake logs its call, its folder and the node first on PATH; curl
-hands out uv's installer and a Node download; claude and brew must never run."""
+it calls faked: a fresh Mac, or a fresh Linux box when uname says Linux. tar and sha256sum are the system's own behind
+a fake that logs the call. PATH is the fakes, then /usr/bin and /bin less those names. Each fake logs its call, its
+folder and the node first on PATH; curl hands out uv's installer and a Node download; claude and brew must never run."""
 
 import hashlib
 import io
@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -27,8 +27,9 @@ INSTALL = Path(__file__).resolve().parents[2] / "install.sh"
 LOG = 'printf "%s\\t%s\\t%s\\n" "${0##*/} $*" "$PWD" "$(command -v node)" >> "$FAKE_LOG"'
 BASE = "https://nodejs.org/dist/latest-v24.x"
 NPM = '[ "$1" != "${FAKE_NPM_FAIL:-}" ]'
-# the real ones, logged: the calls show the download is checked before anything unpacks it
-SYSTEM = {name: shutil.which(name, path="/usr/bin:/bin") for name in ("tar", "shasum")}
+# the real ones, logged: the calls show the download is checked before anything unpacks it. The Mac's shasum -a 256
+# runs sha256sum too: every Linux box has it and not always perl's shasum, and a recent Mac has it in /sbin
+SYSTEM = {name: shutil.which(name, path="/usr/bin:/bin:/sbin") for name in ("tar", "sha256sum")}
 FAKES = {
     "uname": """case "$1" in
   -s) echo "${FAKE_UNAME:-Darwin}" ;;
@@ -48,7 +49,8 @@ done
 case "$url" in
   https://astral.sh/uv/install.sh) cat "$FAKES/uv.installer" ;;
   {BASE}/SHASUMS256.txt) [ -n "${{FAKE_SUMS:-}}" ] && cat "$FAKE_SUMS" || exit 22 ;;
-  {BASE}/node-v24.*-darwin-*.tar.gz) [ -n "${{FAKE_NODE_TGZ:-}}" ] && cp "$FAKE_NODE_TGZ" "$out" || exit 22 ;;
+  {BASE}/node-v24.*-darwin-*.tar.gz | {BASE}/node-v24.*-linux-*.tar.gz)
+    [ -n "${{FAKE_NODE_TGZ:-}}" ] && cp "$FAKE_NODE_TGZ" "$out" || exit 22 ;;
   *) exit 22 ;;
 esac""",
     # update-shell as uv does it: an error when the shell file has the line but this PATH does not
@@ -72,11 +74,13 @@ esac""",
   *) exit 64 ;;
 esac""",
     "open": "true",
+    "xdg-open": "true",
     "claude": "echo blocked >&2; exit 1",
     "brew": "echo blocked >&2; exit 1",
     **{name: f'exec "{real}" "$@"' for name, real in SYSTEM.items()},
+    "shasum": f'[ "$1 $2" = "-a 256" ] || exit 64\nshift 2\nexec "{SYSTEM["sha256sum"]}" "$@"',
 }
-FAKED = ("uname", "curl", "uv", "node", "npm", "ai-fact", "open", "claude", "brew", *SYSTEM)
+FAKED = ("uname", "curl", "uv", "node", "npm", "ai-fact", "open", "xdg-open", "claude", "brew", "shasum", *SYSTEM)
 UV_INSTALLER = 'printf "install uv\\t%s\\n" "$PWD" >> "$FAKE_LOG"\nmkdir -p "$HOME/.local/bin" && ln -s "$FAKES/uv" "$HOME/.local/bin/"\n'
 NODE_TOP = "node-v24.24.0-darwin-arm64"  # Node's tarballs hold one folder: --strip-components 1 drops it
 UV = ["curl -LsSf https://astral.sh/uv/install.sh", "install uv"]
@@ -91,15 +95,18 @@ TAIL = [  # from the page's build on
 ]
 
 
-def download(home: Path, arch: str = "arm64") -> list[str]:
-    """The calls of Node's download, from picking the CPU to the downloaded node's checks: its checksum, then tar."""
-    tgz = f"{home}/Library/Caches/ai-fact/node.tar.gz"
+def download(home: Path, arch: str = "arm64", linux: Path | None = None) -> list[str]:
+    """The calls of Node's download, from picking the CPU to the downloaded node's checks: its checksum, then tar.
+    linux: the folder a Linux box keeps Node in, which gets Node's linux build, checked with sha256sum."""
+    node = linux or home / "Library" / "Caches" / "ai-fact" / "node"
+    build, check = ("linux", "sha256sum") if linux else ("darwin", "shasum -a 256")
+    tgz = f"{node}.tar.gz"
     return [
         "uname -m",
         f"curl -fsSL {BASE}/SHASUMS256.txt",
-        f"curl -fsSL -o {tgz} {BASE}/node-v24.24.0-darwin-{arch}.tar.gz",
-        f"shasum -a 256 {tgz}",
-        f"tar -xzf {tgz} -C {home}/Library/Caches/ai-fact/node.new --strip-components 1",
+        f"curl -fsSL -o {tgz} {BASE}/node-v24.24.0-{build}-{arch}.tar.gz",
+        f"{check} {tgz}",
+        f"tar -xzf {tgz} -C {node}.new --strip-components 1",
         "node -v",
         "node -v",
     ]
@@ -123,6 +130,7 @@ class Mac:
     log: Path
     pid_file: Path  # the pid `ai-fact serve` ran as
     port: int
+    env: dict[str, str] = field(default_factory=dict)  # in each run's environment: a Linux box's uname and checksums
 
     def add(self, *names: str) -> None:
         for name in names:
@@ -152,7 +160,7 @@ class Mac:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env={**base, **env},
+            env={**base, **self.env, **env},
             text=True,
         )
         out, err = p.communicate(timeout=60)
@@ -169,13 +177,14 @@ class Mac:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
 
-def sums(tgz: bytes, arches: tuple[str, ...] = ("arm64", "x64"), sha: str | None = None) -> str:
-    """SHASUMS256.txt as nodejs.org lays it out, with this tarball's checksum for each of these Mac CPUs."""
+def sums(tgz: bytes, arches: tuple[str, ...] = ("arm64", "x64"), sha: str | None = None, build: str = "darwin") -> str:
+    """SHASUMS256.txt as nodejs.org lays it out, with this tarball's checksum for each of these CPUs' builds for the Mac
+    (darwin) or Linux, and another checksum for the other system's."""
     sha = sha or hashlib.sha256(tgz).hexdigest()
-    other = "f" * 64
-    lines = [f"{other}  node-v24.24.0-darwin-arm64.tar.xz", f"{other}  node-v24.24.0-headers.tar.gz"]
-    lines += [f"{sha}  node-v24.24.0-darwin-{a}.tar.gz" for a in arches]
-    return "\n".join([*lines, f"{other}  node-v24.24.0-linux-x64.tar.gz", f"{other}  node-v24.24.0.pkg"]) + "\n"
+    other, decoy = "f" * 64, "linux" if build == "darwin" else "darwin"
+    lines = [f"{other}  node-v24.24.0-{build}-arm64.tar.xz", f"{other}  node-v24.24.0-headers.tar.gz"]
+    lines += [f"{sha}  node-v24.24.0-{build}-{a}.tar.gz" for a in arches]
+    return "\n".join([*lines, f"{other}  node-v24.24.0-{decoy}-x64.tar.gz", f"{other}  node-v24.24.0.pkg"]) + "\n"
 
 
 def node_tarball() -> bytes:
@@ -194,8 +203,8 @@ def node_tarball() -> bytes:
 def fakes(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Written once and linked into each test: macOS checks a new executable the first time it runs."""
     missing = [name for name, real in SYSTEM.items() if not real]
-    if missing:  # a Mac has both; on Linux, shasum comes with the full perl package
-        pytest.fail(f"install.sh runs the system's {' and '.join(missing)}: none in /usr/bin or /bin")
+    if missing:
+        pytest.fail(f"install.sh runs the system's {' and '.join(missing)}: none in /usr/bin, /bin or /sbin")
     d = tmp_path_factory.mktemp("install-fakes")
     for name, body in FAKES.items():
         (d / name).write_text(f"#!/bin/bash\n{LOG}\n{body}\n")
@@ -204,6 +213,7 @@ def fakes(tmp_path_factory: pytest.TempPathFactory) -> Path:
     tgz = node_tarball()
     (d / "node.tar.gz").write_bytes(tgz)
     (d / "SHASUMS256.txt").write_text(sums(tgz))
+    (d / "SHASUMS256.linux.txt").write_text(sums(tgz, build="linux"))
     return d
 
 
@@ -236,8 +246,21 @@ def mac(tmp_path: Path, fakes: Path, system: Path) -> Mac:
     (box.clone / "web").mkdir(parents=True)
     shutil.copy2(INSTALL, box.clone / "install.sh")
     box.add("uname", "curl", "open", "claude", "brew")  # always: the real ones must never run
-    box.add(*SYSTEM)
+    box.add(*SYSTEM, "shasum")
     return box
+
+
+@pytest.fixture
+def linux(mac: Mac) -> Mac:
+    """The same box as a fresh Linux one: uname says Linux on an aarch64 CPU, and nodejs.org's checksums are for the
+    builds of Linux, whose Node goes to ~/.cache."""
+    mac.env = {"FAKE_UNAME": "Linux", "FAKE_ARCH": "aarch64", "FAKE_SUMS": str(mac.fakes / "SHASUMS256.linux.txt")}
+    return mac
+
+
+def cached(box: Mac, cache: Path | None = None) -> Path:
+    """Where a Linux box keeps Node: in XDG_CACHE_HOME when it is set, else ~/.cache."""
+    return (cache or box.home / ".cache") / "ai-fact" / "node"
 
 
 def everything(box: Mac) -> None:
@@ -250,10 +273,10 @@ def blockers(box: Mac) -> list[str]:
     return [c for c in box.calls() if c.startswith(("claude", "brew")) or "claude.ai" in c]
 
 
-def test_anything_but_macos_is_refused_before_anything_runs(mac: Mac) -> None:
+def test_anything_but_macos_or_linux_is_refused_before_anything_runs(mac: Mac) -> None:
     everything(mac)
-    r = mac.run(FAKE_UNAME="Linux")
-    assert (r.rc, r.err) == (1, "ai-fact's install script supports macOS only for now.\n")
+    r = mac.run(FAKE_UNAME="FreeBSD")
+    assert (r.rc, r.err) == (1, "ai-fact's install script supports macOS and Linux only for now.\n")
     assert mac.calls() == ["uname -s"]
     assert list(mac.home.iterdir()) == []
 
@@ -542,10 +565,106 @@ def test_it_runs_as_dot_slash_install_sh(mac: Mac) -> None:
     assert mac.calls() == ["uname -s", "node -v", *TAIL]
 
 
+def test_without_curl_it_says_how_to_get_it_and_stops_before_anything_runs(linux: Mac) -> None:
+    (linux.bin / "curl").unlink()  # as on a fresh Ubuntu or Debian box
+    r = linux.run()
+    assert (r.rc, r.out) == (1, "==> Checking for curl\n")
+    assert r.err == (
+        "curl is not installed, and ai-fact's install script downloads uv and Node with it: nothing was installed.\n"
+        "Install curl, then run ./install.sh again. For example, on Ubuntu or Debian (as root, leave out sudo):\n"
+        "sudo apt-get update && sudo apt-get install -y curl\n"  # a fresh box has no package lists yet
+    )
+    assert linux.calls() == []
+    assert list(linux.home.iterdir()) == []
+
+
+def test_a_fresh_linux_box_gets_uv_and_nodes_linux_build_then_becomes_ai_fact_serve_open(linux: Mac) -> None:
+    r = linux.run()
+    assert r.rc == 0, r.err
+    node = cached(linux)
+    assert linux.calls() == ["uname -s", *UV, *download(linux.home, linux=node), *TAIL]
+    assert blockers(linux) == []
+    assert int(linux.pid_file.read_text()) == r.pid, "install.sh's own process became the server: exec"
+    assert r.out.endswith(
+        f"    ai-fact runs at http://localhost:{linux.port}: open it in your browser.\n"
+        "    Keep this window open while you use it: Ctrl+C here stops it.\n"
+        "    Install Claude Code by hand, as https://code.claude.com/docs/en/setup says,"
+        " then sign in: claude auth login\n"
+    )
+    assert f"    Using Node v24.24.0 from {node}\n" in r.out
+    assert sorted(p.name for p in node.parent.iterdir()) == ["node"], "no tarball or half-made folder left"
+    assert linux.field("npm ci", 2) == str(node / "bin" / "node"), "the build uses the downloaded node"
+    assert not (linux.home / "Library").exists()
+
+
+@pytest.mark.parametrize(("cpu", "arch"), [("aarch64", "arm64"), ("arm64", "arm64"), ("x86_64", "x64")])
+def test_each_name_of_a_linux_cpu_gets_nodes_linux_build_for_it(linux: Mac, cpu: str, arch: str) -> None:
+    linux.add("uv", "npm")
+    r = linux.run(FAKE_ARCH=cpu)
+    assert r.rc == 0, r.err
+    assert linux.calls() == ["uname -s", *download(linux.home, arch, cached(linux)), *TAIL]
+
+
+def test_a_node_on_path_without_npm_gets_node_24_for_the_build(linux: Mac) -> None:
+    linux.add("uv")
+    linux.node("v24.0.0")  # new enough, but with no npm beside it, as Ubuntu's nodejs package installs it
+    r = linux.run()
+    assert r.rc == 0, r.err
+    node = cached(linux)
+    assert linux.calls() == ["uname -s", *download(linux.home, linux=node), *TAIL]
+    assert linux.field("npm ci", 2) == linux.field("npm run build", 2) == str(node / "bin" / "node")
+
+
+@pytest.mark.parametrize("xdg", [None, "", "xdg cache"], ids=["unset", "empty", "set"])
+def test_linux_keeps_node_in_xdg_cache_home_else_in_dot_cache(linux: Mac, tmp_path: Path, xdg: str | None) -> None:
+    linux.add("uv", "npm")
+    cache = tmp_path / xdg if xdg else None  # an empty one counts as unset, as XDG says
+    r = linux.run(**({} if xdg is None else {"XDG_CACHE_HOME": str(cache or "")}))
+    assert r.rc == 0, r.err
+    node = cached(linux, cache)
+    assert linux.calls() == ["uname -s", *download(linux.home, linux=node), *TAIL]
+    assert linux.field("npm ci", 2) == str(node / "bin" / "node")
+    assert (linux.home / ".cache").exists() == (cache is None)
+
+
+def test_on_linux_a_tarball_that_does_not_match_its_checksum_is_deleted_and_nothing_is_extracted(
+    linux: Mac, tmp_path: Path
+) -> None:
+    linux.add("uv", "npm")
+    f = tmp_path / "sums.txt"
+    f.write_text(sums(b"", sha="0" * 64, build="linux"))
+    r = linux.run(FAKE_SUMS=str(f))
+    assert r.rc == 1
+    assert "node-v24.24.0-linux-arm64.tar.gz does not match its checksum in SHASUMS256.txt" in r.err
+    node = cached(linux)
+    assert linux.calls() == ["uname -s", *download(linux.home, linux=node)[:4]], "checked, then stopped: tar never ran"
+    assert list(node.parent.iterdir()) == [], "the tarball is deleted"
+
+
+@pytest.mark.parametrize(("xdg_open", "said"), [(True, "opening it"), (False, "open it in your browser")])
+def test_on_linux_with_ai_fact_already_running_xdg_open_opens_the_page_or_it_prints_the_url(
+    linux: Mac, listening: Callable[..., list[type[Ping]]], xdg_open: bool, said: str
+) -> None:
+    [ai_fact] = listening(("127.0.0.1", PING))
+    everything(linux)
+    if xdg_open:
+        linux.add("xdg-open")
+    r = linux.run()
+    assert r.rc == 0, r.err
+    url = f"http://localhost:{linux.port}"
+    assert linux.calls() == ["uname -s", "node -v", *TAIL[:-1], *([f"xdg-open {url}"] if xdg_open else [])]
+    assert ai_fact.seen == [f"GET /api/ping Host: localhost:{linux.port}"]
+    assert not linux.pid_file.exists()
+    assert r.out.endswith(
+        f"    ai-fact is already running at {url}: {said}.\n"
+        "    To run this version, stop that one (Ctrl+C in its window) and start it again: ai-fact serve --open\n"
+    )
+
+
 def test_the_architecture_doc_names_what_this_test_fakes_and_what_it_runs_for_real() -> None:
     doc = " ".join((INSTALL.parent / "docs" / "ARCHITECTURE.md").read_text().split())
     about = doc[doc.index("`tests/integration/test_install_script.py` runs") :].split("`tests/fakes/")[0]
     named = set(re.findall(r"[\w-]+", about))
     assert set(FAKED) <= named, f"unnamed: {set(FAKED) - named}"
-    assert {"shasum", "perl"} <= named, "what a Linux host needs for real"
+    assert {"sha256sum", "sbin"} <= named, "what a host needs for real: a Mac's sha256sum is in /sbin"
     assert "every tool it calls" not in about

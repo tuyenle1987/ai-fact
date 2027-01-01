@@ -1,7 +1,8 @@
 # CI's gates (.github/workflows/ci.yml), to run before a push. `make check` runs them all; CI also runs
 # pytest on the lowest dependency versions pyproject.toml allows. `make check-linux` runs the same checks
-# in a Linux container, and needs Docker.
-.PHONY: setup lint typecheck test build e2e check check-linux format
+# in a Linux container, and needs Docker. `make check-install-linux` runs install.sh on a fresh Linux box
+# in a container: it needs Docker and the network.
+.PHONY: setup lint typecheck test build e2e check check-linux check-install-linux format
 
 setup:
 	uv sync --locked
@@ -35,6 +36,10 @@ check: lint typecheck test e2e
 check-linux:
 	docker build -f tests/linux/Dockerfile -t ai-fact-linux-test .
 	docker run --rm --init --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 ai-fact-linux-test
+
+# a few minutes: a stock ubuntu:24.04, from the missing curl to the running server (tests/linux/fresh-install.sh)
+check-install-linux:
+	bash tests/linux/fresh-install.sh
 
 format:
 	uv run ruff format
