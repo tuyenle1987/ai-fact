@@ -379,3 +379,5 @@ Gates: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy src`,
 `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run e2e`. `make check`
 runs them all. CI (`.github/workflows/ci.yml`) runs them on every push to main and every pull
 request, plus the Python suite on the lowest dependency versions pyproject.toml allows.
+`make check-linux` runs the same checks in a Linux container (`tests/linux/Dockerfile`), and
+needs Docker.

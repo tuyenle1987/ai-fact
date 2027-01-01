@@ -1,6 +1,7 @@
 # CI's gates (.github/workflows/ci.yml), to run before a push. `make check` runs them all; CI also runs
-# pytest on the lowest dependency versions pyproject.toml allows.
-.PHONY: setup lint typecheck test build e2e check format
+# pytest on the lowest dependency versions pyproject.toml allows. `make check-linux` runs the same checks
+# in a Linux container, and needs Docker.
+.PHONY: setup lint typecheck test build e2e check check-linux format
 
 setup:
 	uv sync --locked
@@ -27,6 +28,13 @@ e2e: build
 	cd web && npm run e2e
 
 check: lint typecheck test e2e
+
+# no host folder is mounted, so nothing reaches this machine's HOME; IPv6 loopback on for the ::1 tests,
+# as CI has it; no network, which no check needs; and --init, for a pid 1 that reaps the processes the
+# tests orphan, which the image's runuser does not, as a test waits for one to be gone
+check-linux:
+	docker build -f tests/linux/Dockerfile -t ai-fact-linux-test .
+	docker run --rm --init --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 ai-fact-linux-test
 
 format:
 	uv run ruff format

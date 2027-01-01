@@ -1,0 +1,29 @@
+# tests/linux/Dockerfile's context: the image builds its own Linux copies of these
+.git
+**/.venv
+**/node_modules
+src/ai_fact/static
+# caches, coverage, Playwright's reports and the run artifacts, as in .gitignore
+**/__pycache__
+**/*.pyc
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.coverage
+**/.coverage.*
+**/coverage.xml
+**/htmlcov
+**/dist
+**/build
+**/*.egg-info
+**/*.log
+**/*.err
+**/.DS_Store
+web/playwright-report
+web/test-results
+config.json
+runs
+logs
+runs.jsonl
+index.db
+playbooks

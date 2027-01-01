@@ -71,7 +71,8 @@ Developing: `make setup` (`uv sync` and `npm ci`), then `uv run ai-fact ...`. Fo
 run `npm run dev` in `web/` (it rebuilds on every save) next to `uv run ai-fact serve`.
 `make check` runs CI's gates: ruff, mypy and pytest with coverage for the Python package;
 ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the page
-(see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+(see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). `make check-linux` runs the same checks in a
+Linux container, and needs Docker.
 
 ## Advisor
 
