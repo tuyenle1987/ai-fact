@@ -389,8 +389,11 @@ needs Docker.
 `make check-install-linux` (not in `make check` or CI) runs `tests/linux/fresh-install.sh`: it
 streams the copy's files, as an unzipped download holds them, into a stock ubuntu:24.04 container
 and runs `install.sh` there as its user, from the stop for the missing curl to the running server,
-which it then checks from inside the container. It needs Docker and the network, and takes a few
-minutes.
+which it then checks from inside the container. That full run is on a desktop the check adds first
+(Firefox from Mozilla's APT repository, on an Xvfb screen), so `install.sh`'s own `serve --open`
+opens the page in a real Firefox; `tests/linux/browser.py` reads it there over Marionette (the
+advisor's lines, the map's WebGL pixels) and sends a screenshot of the screen back to the host. It
+needs Docker and the network, and takes a few minutes.
 
 `make check-install-mac` (not in `make check` or CI) runs `tests/mac/fresh-install.sh`. It copies
 the files an unzipped download holds into a throwaway HOME and runs `install.sh` there with none of

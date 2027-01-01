@@ -75,7 +75,8 @@ run `npm run dev` in `web/` (it rebuilds on every save) next to `uv run ai-fact 
 `make check` runs CI's gates: ruff, mypy and pytest with coverage for the Python package;
 ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the page
 (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). `make check-linux` runs the same checks in a
-Linux container, and needs Docker.
+Linux container, and needs Docker. `make check-install-linux` runs `install.sh` on a fresh Ubuntu
+box in a container, up to the page it opens in a real Firefox there; it needs Docker and the network.
 
 `make check-install-mac` runs install.sh on this Mac the way a new user would, then drives the
 whole first run in Google Chrome with a real Claude. The advisor installs Claude Code, you sign in

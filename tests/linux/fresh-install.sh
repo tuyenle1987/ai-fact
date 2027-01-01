@@ -1,8 +1,8 @@
 #!/bin/bash
 # install.sh on a fresh Linux box: the copy's files, as an unzipped download holds them, streamed into a stock
-# container (docker run --rm: nothing mounted, no port published), where each step prints PASS or FAIL. It needs
-# Docker and the network, and takes a few minutes. AI_FACT_LINUX_IMAGE and AI_FACT_LINUX_PLATFORM pick another
-# image and platform.
+# container (docker run --rm: nothing mounted, no port published), where each step prints PASS or FAIL; then, on the
+# desktop it adds there, the page install.sh opens in Firefox, whose screenshot comes back here. It needs Docker and
+# the network, and takes a few minutes. AI_FACT_LINUX_IMAGE and AI_FACT_LINUX_PLATFORM pick another image and platform.
 set -euo pipefail
 
 if [ "${1:-}" != --inside ]; then
@@ -14,14 +14,37 @@ if [ "${1:-}" != --inside ]; then
     exit 1
   fi
   cd "$(dirname "$0")/../.."
+  tmp=${TMPDIR:-/tmp}
+  shots=$(mktemp -d "${tmp%/}/ai-fact-install-check.XXXXXX")
+  keep() { # the check's lines, less each screenshot it sends as base64 between its marks, which lands in $shots
+    local line name= re='^@@shot ([a-z]+\.png)$'
+    while IFS= read -r line; do
+      if [ -z "$name" ] && [[ $line =~ $re ]]; then
+        name=${BASH_REMATCH[1]}
+      elif [ -z "$name" ]; then
+        printf '%s\n' "$line"
+      elif [ "$line" != @@end ]; then
+        printf '%s\n' "$line" >>"$shots/$name.b64"
+      else
+        base64 -d <"$shots/$name.b64" >"$shots/$name" || echo "FAIL to decode $name"
+        rm -f "$shots/$name.b64"
+        name=
+      fi
+    done
+  }
   echo "Streaming the copy's files into a fresh $image${platform:+ for $platform}"
   git ls-files -z --cached --others --exclude-standard |
     while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | # a file deleted since is in no download
     COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
     docker run --rm -i --init --name "ai-fact-install-check-$$" ${platform:+--platform "$platform"} "$image" bash -c '
       mkdir ~ubuntu/ai-fact && tar -xf - -C ~ubuntu/ai-fact --no-same-owner && chown -R ubuntu: ~ubuntu/ai-fact &&
-      exec bash ~ubuntu/ai-fact/tests/linux/fresh-install.sh --inside'
-  exit
+      exec bash ~ubuntu/ai-fact/tests/linux/fresh-install.sh --inside' | keep && rc=0 || rc=$?
+  if [ -n "$(ls "$shots")" ]; then
+    echo "The screenshots, on this machine: $shots ($(cd "$shots" && echo *))"
+  else
+    rmdir "$shots"
+  fi
+  exit "$rc"
 fi
 
 # Inside, as root. The user ubuntu runs install.sh in a login shell, as a new terminal would.
@@ -79,9 +102,50 @@ else
   exit 1
 fi
 
-echo "    c. install.sh as ubuntu again, in the background: a few minutes"
+echo "    c. a desktop, as root; then install.sh as ubuntu again, in its session, in the background: a few minutes"
+# What a fresh Ubuntu desktop has and this box does not: Firefox, from Mozilla's APT repository, as Ubuntu's is a snap,
+# which does not run in a container; an Xvfb screen; a session bus, through which a second firefox hands its page to
+# the one running; fonts; and Mesa, which draws WebGL in software. None of it is uv, Python or Node.
+mozilla=https://packages.mozilla.org/apt
+desktop() {
+  local key=/etc/apt/keyrings/packages.mozilla.org.asc
+  install -d -m 0755 /etc/apt/keyrings && curl -fsSL "$mozilla/repo-signing-key.gpg" -o "$key" &&
+    echo "deb [signed-by=$key] $mozilla mozilla main" >/etc/apt/sources.list.d/mozilla.list &&
+    printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' >/etc/apt/preferences.d/mozilla &&
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firefox xvfb xdg-utils \
+    dbus-daemon fonts-dejavu-core fonts-noto-color-emoji libgl1-mesa-dri libegl1 libgl1
+}
+run=/run/user/$(id -u ubuntu) # XDG_RUNTIME_DIR, as a desktop login makes it
+# the session a new terminal on that desktop has; MOZ_MARIONETTE=1 also makes Firefox, however it starts, listen on
+# 127.0.0.1:2828 for Marionette, its remote protocol, which the check reads the page through
+session="DISPLAY=:0 XDG_RUNTIME_DIR=$run DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus MOZ_MARIONETTE=1"
+if desktop >"$work/desktop.log" 2>&1; then
+  install -d -m 1777 /tmp/.X11-unix # the screen's socket folder, as a desktop makes it
+  install -d -m 0700 -o ubuntu -g ubuntu "$run" "$work/screen"
+  user Xvfb :0 -screen 0 1280x800x24 -nolisten tcp -fbdir "$work/screen" >"$work/xvfb.log" 2>&1 &
+  user dbus-daemon --session --fork --address="unix:path=$run/bus" >"$work/dbus.log" 2>&1 || true
+  for _ in $(seq 30); do [ ! -S /tmp/.X11-unix/X0 ] || break; sleep 1; done
+fi
+v=$(firefox --version 2>/dev/null) || v=
+from=$(apt-cache policy firefox 2>/dev/null | sed -n '/^ \*\*\* /{n;s/^ *//;p;}') # where its version came from
+default=$(user env $session xdg-settings get default-web-browser 2>/dev/null) || default=
+tools=$(as_user 'command -v uv python3 node nodejs npm') || true
+if [[ $v == "Mozilla Firefox "* && $from == *" $mozilla "* ]] && [ "$default" = firefox.desktop ] &&
+  [ -S /tmp/.X11-unix/X0 ] && [ -S "$run/bus" ] && [ -z "$tools" ]; then
+  pass "c. the desktop: $v from packages.mozilla.org, the default web browser ($default), on an Xvfb screen, :0," \
+    "with a session bus; and still no uv, Python or Node"
+else
+  fail "c. the desktop: ${v:-no Firefox}, from ${from:-nowhere}; the default browser: ${default:-none}; already here:" \
+    "${tools:-nothing}"
+  tail -20 "$work/desktop.log"
+  cat "$work/xvfb.log" "$work/dbus.log" 2>/dev/null
+  exit 1
+fi
 t0=$SECONDS
-{ as_user 'cd ~/ai-fact && exec ./install.sh' >"$work/install.log" 2>&1 && rc=0 || rc=$?; echo "$rc" >"$work/rc"; } &
+{
+  as_user "export $session; cd ~/ai-fact && exec ./install.sh" >"$work/install.log" 2>&1 && rc=0 || rc=$?
+  echo "$rc" >"$work/rc"
+} &
 until pinged || [ -e "$work/rc" ] || [ $((SECONDS - t0)) -ge 1800 ]; do sleep 2; done
 if pinged; then
   pass "c. ai-fact serves on port 8787, $((SECONDS - t0)) s after install.sh started"
@@ -222,10 +286,12 @@ if [ "$found" = "$home/.local/bin/ai-fact" ] && as_user 'ai-fact --help' >/dev/n
 else
   fail "d. a new login shell of ubuntu finds ${found:-no ai-fact}"
 fi
+# the browser install.sh's serve --open started, the page in it and the screen (tests/linux/browser.py)
+user env $session "$py" -I "$copy/tests/linux/browser.py" page "$work/screen/Xvfb_screen0" || failed=1
 
-echo "    e. install.sh as ubuntu a third time, while the server runs"
+echo "    e. install.sh as ubuntu a third time, in the same session, while the server runs"
 before=$(servers)
-out=$(timeout 1800 su - ubuntu -c 'cd ~/ai-fact && ./install.sh' 2>&1 </dev/null) && rc=0 || rc=$?
+out=$(timeout 1800 su - ubuntu -c "export $session; cd ~/ai-fact && ./install.sh" 2>&1 </dev/null) && rc=0 || rc=$?
 after=$(servers)
 if [ "$rc" = 0 ] && [[ $out == *$'\n    ai-fact is already running at http://localhost:8787: '* ]] &&
   [ -n "$before" ] && [ "$after" = "$before" ] && [ "$(wc -l <<<"$after")" = 1 ] && pinged; then
@@ -235,6 +301,7 @@ else
   fail "e. exit $rc; ai-fact serve pids before: ${before:-none}, after: ${after:-none}"
   tail -20 <<<"$out"
 fi
+user env $session "$py" -I "$copy/tests/linux/browser.py" tabs || failed=1
 
 if [ "$failed" = 0 ]; then
   echo "PASS every step, in $((SECONDS / 60)) min $((SECONDS % 60)) s"

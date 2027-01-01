@@ -37,7 +37,8 @@ check-linux:
 	docker build -f tests/linux/Dockerfile -t ai-fact-linux-test .
 	docker run --rm --init --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 ai-fact-linux-test
 
-# a few minutes: a stock ubuntu:24.04, from the missing curl to the running server (tests/linux/fresh-install.sh)
+# a few minutes: a stock ubuntu:24.04, from the missing curl to the page open in a real Firefox there
+# (tests/linux/fresh-install.sh)
 check-install-linux:
 	bash tests/linux/fresh-install.sh
 
