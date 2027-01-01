@@ -84,13 +84,14 @@ export const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // {scripts} in a tool above: the command that runs the read-only connector wrappers
 export const SCRIPTS_DEFAULT = "ai-fact connector";
 export const OLD_SCRIPTS_DEFAULT = "~/ai-fact/connectors"; // a page saved before the rename has this
-export const STATUSES = ["queued", "running", "needs-you", "done", "failed"];
+export const STATUSES = ["queued", "running", "needs-you", "done", "failed", "moved"];
 export const STATUS_LABEL: Record<string, string> = {
   queued: "Queued",
   running: "Running",
   "needs-you": "Needs you",
   done: "Done",
   failed: "Failed",
+  moved: "Moved",
 };
 export const TASKS_HINT =
   "A task is one ticket run through one workflow. Several tasks can run at the same time, each with its own log. An agent works on one task at a time, so a task waits when its next agent is busy on another one. When a task's agents are done, they meet in the square and suggest playbook changes, which wait for your OK in Playbooks.";

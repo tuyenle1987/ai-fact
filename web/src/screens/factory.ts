@@ -3,9 +3,8 @@ import { getJSON, post, query } from "../api";
 import { factory3d } from "../factory";
 import { byId, esc, field, slug, toast } from "../helpers";
 import { manaHTML } from "../hud";
-import { STATUS_LABEL } from "../sources";
 import { state } from "../state";
-import { syncTasks } from "../tasks";
+import { statusText, syncTasks } from "../tasks";
 import type { ProgressRow, ReasonReply, Recall } from "../types";
 import { goTab, ui } from "../ui";
 import { agentOf, wfAgentIds, wfSteps, whoName } from "../workflow";
@@ -61,7 +60,7 @@ export function paintFactory(): void {
     // redrawn by live mode as statuses change
     const q = state.tasks.filter((t) => t.wfId === sel);
     fq.innerHTML = q.length
-      ? "Tasks in this building: " + q.map((t) => `<span class="pill">${esc(t.ticket)} · ${esc(STATUS_LABEL[t.status] || t.status)}</span>`).join("")
+      ? "Tasks in this building: " + q.map((t) => `<span class="pill">${esc(t.ticket)} · ${esc(statusText(t))}</span>`).join("")
       : "No tasks here yet. Add one in Main Hall → Tasks.";
   };
   pills();

@@ -58,16 +58,18 @@ export interface Workflow {
   agentId?: string;
   loop?: Loop;
   transition?: string;
+  next?: string[]; // the workflows a task finished here may move on to; empty: it is done here
 }
 
 export interface Task {
   id: string;
   ticket: string;
   wfId: string;
-  status: string;
+  status: string; // queued, running, needs-you, done, failed, or moved (on to another workflow)
   note?: string;
   at?: string;
   started?: number;
+  movedTo?: string; // a moved task: the name of the workflow it went to
 }
 
 export interface Connector {
@@ -118,6 +120,8 @@ export interface RunRow {
   key?: string;
   status?: string;
   at?: string;
+  to?: string; // a "moved" line: the slug and id of the workflow the task went to
+  toId?: string;
 }
 
 export interface ProgressRow {

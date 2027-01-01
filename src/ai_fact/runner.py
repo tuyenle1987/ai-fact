@@ -28,10 +28,11 @@ from typing import Any, NoReturn
 from ai_fact import claude, memory, paths
 
 
-def own_log(slug: str, key: str = "") -> None:
-    """Send this run's output to its log (the UI tails it), whoever started the run."""
+def own_log(slug: str, key: str = "") -> Path | None:
+    """Send this run's output to its log (the UI tails it), whoever started the run. Run by hand in a terminal, it
+    prints there instead and returns the log, which then gets only the run's start and end lines (mark())."""
     if sys.stdout.isatty():
-        return  # run by hand in a terminal: print there
+        return paths.log_file(slug, key)
     paths.logs_dir().mkdir(parents=True, exist_ok=True)
     fd = os.open(paths.log_file(slug, key), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(fd, 1)
@@ -39,6 +40,16 @@ def own_log(slug: str, key: str = "") -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True)
     os.environ["PYTHONUNBUFFERED"] = "1"  # the orchestrator's step lines land as they happen
+    return None
+
+
+def mark(log: Path | None, text: str) -> None:
+    """Add a terminal run's first or last line to its log (own_log): between the two the run reads as going there
+    (latest_run), so the server and a move start no second run of the ticket."""
+    if log:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as f:
+            f.write(text)
 
 
 def show(line: str) -> dict[str, Any] | None:
@@ -92,9 +103,10 @@ def latest_run(slug: str, key: str = "") -> tuple[str, bool | None]:
     return block, True
 
 
-def end(status: str, code: int) -> NoReturn:
-    """Last log line of a run; the UI stops tailing when it sees it."""
+def end(status: str, code: int, term_log: Path | None = None) -> NoReturn:
+    """Last log line of a run; the UI stops tailing when it sees it. A run in a terminal adds it to its log too."""
     print(f"=== end: {status} ===")
+    mark(term_log, f"=== end: {status} ===\n")
     sys.exit(code)
 
 
@@ -118,27 +130,32 @@ def main(argv: list[str] | None = None) -> NoReturn:
             sys.exit(0)
     except (OSError, ValueError):
         pass
-    own_log(slug, key)
+    term_log = own_log(slug, key)
     # one marker line per run: the UI shows the log from the latest marker (for this key)
-    print(
-        f"=== run {slug} {key or '-'} {datetime.datetime.now().astimezone().isoformat(timespec='seconds')} pid={os.getpid()} ==="
-    )
+    at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    marker = f"=== run {slug} {key or '-'} {at} pid={os.getpid()} ==="
+    print(marker)
+    # ponytail: two terminal runs of one ticket started in the same instant both pass the already-running check and
+    # both run. If that bites, hold runs.starting() from that check to this line in a terminal only: a run start_run
+    # spawns writes to a file, never a terminal, so it never waits on the lock its parent holds.
+    mark(term_log, f"{marker}\n(run in a terminal: its output is there, not in this log)\n")
 
     spec_file = paths.run_spec(slug)
     if not spec_file.exists():
         print(f"no run-spec for {slug} — install it from the UI first")
-        end("failed", 2)
+        end("failed", 2, term_log)
     spec = json.loads(spec_file.read_text())
 
     # a workflow with a structured plan runs as a TEAM — hand off to the orchestrator
     # (each step its own claude session); playbooks + legacy specs stay single-session
     if spec.get("kind") == "workflow" and spec.get("steps"):
         rc = run_ai_fact("orchestrate", slug, *([key] if key else []))
-        end("done" if rc == 0 else "stopped", rc)  # stopped = failed or a human gate; the lines above say which
+        # stopped = failed or a human gate; the lines above say which
+        end("done" if rc == 0 else "stopped", rc, term_log)
 
     if spec.get("kind") == "pipeline":  # discover / prune: the playbooks job does it, there's no SKILL.md
         rc = run_ai_fact("playbooks", str(spec.get("job", "")))
-        end("done" if rc == 0 else "failed", rc)
+        end("done" if rc == 0 else "failed", rc, term_log)
 
     sp = Path(os.path.expanduser(spec["skillPath"])).resolve()
     skills_root = paths.skills_dir().resolve()
@@ -146,7 +163,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
         sp.relative_to(skills_root)  # refuse reading anything outside ~/.claude/skills
     except ValueError:
         print(f"refusing skillPath outside {skills_root}: {sp}")
-        end("failed", 2)
+        end("failed", 2, term_log)
     skill = sp.read_text()
     prompt = spec.get("prompt", "Follow the skill.")
     if key:
@@ -209,4 +226,4 @@ def main(argv: list[str] | None = None) -> NoReturn:
 
     if status != "done" and err:
         print(err)
-    end(status, 0 if status == "done" else 1)
+    end(status, 0 if status == "done" else 1, term_log)

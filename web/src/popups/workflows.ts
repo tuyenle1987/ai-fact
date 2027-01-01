@@ -1,4 +1,5 @@
-// Workflows: the buildings. Their list and the editor for one: steps, who runs each, the loop, the move-to.
+// Workflows: the buildings. Their list and the editor for one: steps, who runs each, the loop, the move-to,
+// and the workflows a finished task may move on to.
 import { byId, esc, field, maybeId } from "../helpers";
 import { save, state } from "../state";
 import type { Loop, Workflow } from "../types";
@@ -8,6 +9,19 @@ import { openForm } from "./agents";
 import { card, closeForm, hideMenu, showForm } from "./frame";
 
 const NO_LOOP = (): Loop => ({ from: "", to: "", until: "", max: "" });
+
+// one box per other workflow that exists: a deleted one's id leaves next the next time a box changes
+function nextBoxes(w: Workflow): string {
+  const others = state.workflows.filter((x) => x.id !== w.id);
+  return others.length
+    ? others
+        .map(
+          (x) =>
+            `<label style="display:flex;align-items:center;gap:6px;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400;font-size:13px;color:var(--fg)"><input type="checkbox" class="w-next" data-id="${esc(x.id)}" ${(w.next || []).includes(x.id) ? "checked" : ""} style="width:auto;margin:0">${esc(x.name || "Untitled")}</label>`,
+        )
+        .join("")
+    : `<div class="hint">No other workflows yet.</div>`;
+}
 
 function wfEditor(w: Workflow): string {
   const steps = ensureSteps(w),
@@ -36,6 +50,9 @@ function wfEditor(w: Workflow): string {
     </div>
     <label>When done, move ticket to (optional — blank = leave it where it is)</label>
     <input id="w-transition" value="${esc(w.transition)}" placeholder="e.g. In Review   (blank = never auto-close)">
+    <label>When a task finishes here, it can move to:</label>
+    <div id="w-next">${nextBoxes(w)}</div>
+    <p class="hint" style="margin:6px 0 0">None ticked: the task is done here. Some ticked: after the team meeting, Claude decides if the task is done or moves, with everything it posted, to one of them (at most 10 moves a day per ticket).</p>
     <div class="actions">
       <button class="btn pri" id="go-export-wf">View generated files →</button>
       <button class="btn danger" id="del-wf">Delete</button>
@@ -154,6 +171,14 @@ function openWfEdit(w: Workflow): void {
     w.transition = g("w-transition").value;
     save();
   });
+  const nextList = byId("w-next");
+  nextList.querySelectorAll<HTMLInputElement>(".w-next").forEach(
+    (el) =>
+      (el.onchange = () => {
+        w.next = Array.from(nextList.querySelectorAll<HTMLInputElement>(".w-next:checked")).map((x) => x.dataset.id as string);
+        save();
+      }),
+  );
   byId("del-wf").onclick = () => {
     state.workflows = state.workflows.filter((x) => x.id !== w.id);
     save();

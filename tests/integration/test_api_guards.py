@@ -324,7 +324,7 @@ def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_50
         ("POST", "/api/ping"),  # GET only
         ("POST", "/api/playbooks/view"),
         # the old server compared the whole path, query and all, except for the routes that read a query
-        *[("GET", f"{path}?x=1") for path in ("/", "/index.html", "/api/ping", "/api/state", "/api/runs")],
+        *[("GET", f"{path}?x=1") for path in ("/", "/index.html", "/api/ping", "/api/state")],
         *[("GET", f"/api/{path}?x=1") for path in ("playbooks", "progress", "limits", "usage")],
         *[("POST", f"/api/{path}?x=1") for path in ("state", "install", "run", "reason", "playbooks/act")],
         *[("POST", f"/api/advisor/{path}?x=1") for path in ("install", "login", "chat")],

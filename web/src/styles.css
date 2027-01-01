@@ -67,6 +67,6 @@ pre.runlog{max-height:260px;white-space:pre-wrap;word-break:break-word;margin-to
 .sb{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:1px}
 .diff{font:12px/1.45 ui-monospace,Menlo,monospace;max-height:260px;overflow:auto;background:#8881;border-radius:6px;padding:6px 8px;margin:6px 0 0;white-space:pre-wrap} .diff .add{color:#1e7b4f} .diff .del{color:#b3261e}
 .sb.queued{background:var(--muted)} .sb.running{background:var(--accent)}
-.sb.needsyou{background:var(--warn)} .sb.done{background:var(--ok)} .sb.failed{background:var(--bad)}
+.sb.needsyou{background:var(--warn)} .sb.done{background:var(--ok)} .sb.failed{background:var(--bad)} .sb.moved{background:var(--ok)}
 body.city-full main,body.factory-full main{padding:0;max-width:none}
 body.city-full #city-stage,body.factory-full #fac-stage{position:fixed;inset:0;height:100vh!important;width:100vw;border:0;border-radius:0;z-index:20}

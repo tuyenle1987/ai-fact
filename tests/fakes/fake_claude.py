@@ -9,6 +9,11 @@ FAKE_CLAUDE_MODE picks how it behaves:
   echo     print each argument on its own line, to check the exact flags of a call
   fail     print "error: session gone" to stderr and exit 1
 FAKE_SLEEP         seconds a reply takes (default 6, so the page shows workers moving); tests use 0
+FAKE_DECISION      what the decider at a task's end answers: the JSON it gives as its structured output
+                   (default {"decision": "done", ...}), or "fail": an error on stderr, exit 1 and no answer
+FAKE_DECIDER_SLEEP seconds the decider takes before it answers (default 0)
+FAKE_DECIDER_BARRIER a folder: each decider call adds a file to it and answers once two have (at most 5s),
+                   so two tasks decide at the same moment
 FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH
 FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd), such as
                    sessions/<id>.jsonl: one line per turn a call saved to that session
@@ -177,6 +182,22 @@ def main() -> int:
 
     if schema is not None:  # discovery, pruning, the note-taker: Claude's stream format, one structured answer
         time.sleep(min(pause, 1))
+        if "decision" in (json.loads(schema).get("required") or []):  # the decider at a task's end
+            time.sleep(float(os.environ.get("FAKE_DECIDER_SLEEP") or 0))
+            barrier = os.environ.get("FAKE_DECIDER_BARRIER")
+            if barrier:
+                Path(barrier, str(os.getpid())).touch()
+                for _ in range(500):
+                    if len(os.listdir(barrier)) >= 2:
+                        break
+                    time.sleep(0.01)
+            said = os.environ.get("FAKE_DECISION") or json.dumps({"decision": "done", "why": "nothing is left to do"})
+            if said == "fail":
+                print("error: overloaded", file=sys.stderr)
+                return 1
+            ans = json.loads(said)
+            emit({"type": "result", "is_error": False, "total_cost_usd": 0, "structured_output": ans})
+            return 0
         ans = answer(json.loads(schema), prompt or "")
         delta({"type": "input_json_delta", "partial_json": json.dumps(ans)})
         emit({"type": "result", "is_error": False, "total_cost_usd": 0, "structured_output": ans})

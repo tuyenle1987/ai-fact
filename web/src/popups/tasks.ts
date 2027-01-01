@@ -4,7 +4,7 @@ import { byId, esc, field, maybeId, nowStr, slug, ticketKey, uid } from "../help
 import { liveLog } from "../logs";
 import { STATUSES, STATUS_LABEL, TASKS_HINT } from "../sources";
 import { app, save, state } from "../state";
-import { startTask, syncTasks } from "../tasks";
+import { startTask, statusText, syncTasks } from "../tasks";
 import type { PlaybooksOverview, Task } from "../types";
 import { wfAgentsLabel } from "../workflow";
 import { WIDE, card, closeForm, hideMenu, showForm } from "./frame";
@@ -23,7 +23,7 @@ export function openTasks(wfPick?: string): void {
     ? ts
         .map((t) => {
           const w = state.workflows.find((x) => x.id === t.wfId);
-          return `<div class="item tk-row" data-id="${t.id}"><span><span class="nm"><span class="sb ${(t.status || "").replace("-", "")}"></span>${esc(t.ticket)}</span><br><span class="meta">${esc(w?.name || "no workflow")} · ${esc(STATUS_LABEL[t.status] || t.status)}${t.note ? " · " + esc(t.note.slice(0, 40)) : ""}</span></span><span class="meta">${esc(t.at || "")}</span></div>`;
+          return `<div class="item tk-row" data-id="${t.id}"><span><span class="nm"><span class="sb ${(t.status || "").replace("-", "")}"></span>${esc(t.ticket)}</span><br><span class="meta">${esc(w?.name || "no workflow")} · ${esc(statusText(t))}${t.note ? " · " + esc(t.note.slice(0, 40)) : ""}</span></span><span class="meta">${esc(t.at || "")}</span></div>`;
         })
         .join("")
     : `<div class="empty">No tasks yet. Add a ticket above.</div>`;

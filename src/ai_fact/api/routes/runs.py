@@ -18,8 +18,9 @@ def start_run(body: RunBody = None) -> dict[str, Any]:
 
 
 @router.get("/api/runs", response_model=RunHistory)
-def history() -> list[Any]:
-    return runs.history()
+def history(since: str | None = None) -> list[Any]:
+    # since (ms) stays text as in the memory routes, so a bad number is the same 500 as theirs
+    return runs.history(since_ms=float(since) if since else None)
 
 
 @get_starting_with(router, "/api/log", response_model=RunLog)

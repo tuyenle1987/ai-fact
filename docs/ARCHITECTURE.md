@@ -97,7 +97,12 @@ pinned the same way.
 1. Install (from the page) writes the skill or agent files, the plist, and `runs/<slug>.json`.
 2. launchd, or Run now in the page, starts `ai-fact run <slug> [KEY]`. The runner refuses a
    ticket that is already running, then sends its own output to the run's log, starting with
-   a `=== run ... pid=N ===` line the page tails from.
+   a `=== run ... pid=N ===` line the page tails from. Typed in a terminal, a run prints there,
+   and its log gets only that line, a note saying so, and its end line, so the ticket still
+   reads as running to the server and to a move. The server and a moving task's
+   orchestrator start runs with `services.runs.start_run`, which checks, starts and waits for
+   that line under `starting()`: a thread lock and `runs/start.lock`, one start at a time in
+   the data dir. A ticket's runner that fails before that line is reported as not started.
 3. A watcher runs in one claude session: its SKILL.md is appended to the system prompt, its
    tools are the allowlist, under `--restricted --permission-mode dontAsk`. The runner prints
    the stream as it comes, then writes the report, a `runs.jsonl` line and the agent's memory.
@@ -105,13 +110,49 @@ pinned the same way.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
    `--resume` after), handed the task's board (below): what the steps before it said and what
    anyone posted. A review loop repeats up to its cap. A human step stops the run, and the
-   next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too.
+   next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too. The cursor
+   keeps the workflow's `id`: when another workflow making the same slug was installed since,
+   the run stops without resuming and keeps it, until the page runs the task again (which
+   installs the task's own workflow first). A cursor or run-spec with no `id` (an older page
+   sent none) cannot tell, so that run resumes.
 5. When the agents are done they hold a team meeting on forked sessions that are never saved
    (`--fork-session --no-session-persistence`). A note-taker turns it into playbook changes
    that wait in the page for a person to approve, and into facts worth keeping, which go into
    the system index at once (below).
 6. A pipeline run (`kind: pipeline`) starts `ai-fact playbooks <job>` instead.
 7. The run ends with a `=== end: <status> ===` line; the page stops tailing there.
+
+At a workflow task's real end (status done, after its meeting, or after the one a last human step
+already held; never at a stop), the orchestrator decides whether it is done or moves on. The
+run-spec's `next` holds `{id, slug, name, desc}` for each workflow the editor ticked, and its `id`
+is its own workflow's; the candidates are the ones whose installed run-spec holds their `id` (a slug
+holds one run-spec: another workflow making the same slug, or a playbook, would run its own steps),
+never the workflow itself, and with none the task is done as before, with no extra claude call. A
+ticket with 10 `moved` lines in `runs.jsonl` in the last 24 hours is done without asking. Otherwise
+one no-tools claude call (`playbooks.claude`, system `ONLY_JSON`, tag `decider`) hears the
+workflow's name and what it does, the ticket, the task's board and the candidates, and answers
+`{decision, why}`: `done` or a candidate's id (the schema's enum). Anything else, a failed call or
+one the 15-minute cap kills, is done. The decision goes on the task's board (kind `decision`). A
+move holds `services.runs.starting()` from its checks to the next run's first log line, so a second
+move of the ticket into that factory at once finds this run going. It checks that the next factory
+is still installed as that workflow, is not running the ticket, and is not waiting for a person on
+it (a resume cursor in `runs/<slug>__<KEY>.state.json`, or a last `runs.jsonl` line that says
+`needs-you`: a run started there would go on without the person), and the cap again. It
+opens `runs.jsonl` before the start (the cap counts its line, so a move it cannot record never
+starts), posts a `handoff` post and then a copy of every post of this task on that factory's board
+(who, kind and full text kept, `from` naming the factory the post was written in, no step number:
+on the next board it would read as that factory's own step), starts its run with
+`services.runs.start_run`, and writes its `moved` line (with `to`, `toId` and `why`, timed just
+before the start). The task's last progress line says `moved` too; its numbers are saved as a
+finished task's, and the ticket's next task in this factory starts fresh. A move that cannot happen
+leaves the task done, and its board says why (and the next board too, when its run did not start).
+The page installs every workflow a task can reach through `next` before it runs it, skipping one
+whose slug an earlier one in that pass already uses, and turns a `moved` line into a moved task
+plus one running task in the next workflow. It reads `GET /api/runs?since=` the start of its oldest
+running or needs-you task (ms, less 2 s): the last 200 lines plus every line timed since then (the
+newest 5000), so a `moved` line that 200 other runs followed still reaches its task. A task at
+needs-you follows only the lines after its stop, so one continued from a terminal moves on or ends
+on the page too.
 
 Every claude call is built in `claude.py` and runs with the data dir as its working directory,
 and with the data dir's `bin/` first on PATH: it holds one `ai-fact` that runs this install, so

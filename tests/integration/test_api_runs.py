@@ -4,6 +4,7 @@ A run is a detached `ai-fact run` process and the server keeps no run state, so 
 still follows a run an earlier one started, and still refuses to start it twice."""
 
 import contextlib
+import datetime
 import json
 import os
 import subprocess
@@ -302,6 +303,41 @@ def test_runs_is_the_last_200_lines_skipping_any_that_are_not_json(api: TestClie
     sandbox.data.mkdir()
     paths.runs_log().write_text("\n".join([*lines[:100], "half a line", *lines[100:]]) + "\n")
     assert api.get("/api/runs").json() == [json.loads(ln) for ln in lines[51:]]  # 200 lines, one of them bad
+
+
+def write_runs(sandbox: Sandbox, *rows: Any) -> None:
+    """runs.jsonl with one line per row: a str as it is, anything else as JSON."""
+    sandbox.data.mkdir()
+    paths.runs_log().write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
+
+
+def test_since_adds_every_line_timed_at_or_after_it_however_many_came_after(api: TestClient, sandbox: Sandbox) -> None:
+    """The page asks since its oldest open task started: a moved line 200 others followed is still there, with the
+    last 200 as before (a line with no time in it too), in file order, each line once."""
+
+    def line(status: str, hm: str, **more: Any) -> dict[str, Any]:
+        return {"slug": "fix", "key": "PROJ-8", "status": status, "at": f"2026-12-31T{hm}:00+00:00", **more}
+
+    early, moved = line("done", "10:04"), line("moved", "10:05", to="review", toId="wf-rev")
+    back = line("done", "11:00")
+    odd = ["half a line", 42, {"slug": "fix", "at": 1767204000}, {"slug": "fix", "status": "done"}]  # no time in them
+    others = [{"slug": f"watch{i % 5}", "key": "", "status": "done", "at": "x"} for i in range(199)]
+    write_runs(sandbox, early, *odd, moved, *others, back)
+    since = int(datetime.datetime.fromisoformat(moved["at"]).timestamp() * 1000)  # the moved line's own time
+    assert api.get("/api/runs").json() == [*others, back]
+    assert api.get(f"/api/runs?since={since}").json() == [moved, *others, back]
+    assert api.get(f"/api/runs?since={since + 1}").json() == [*others, back]
+    assert api.get(f"/api/runs?since={since - 60000}").json() == [early, moved, *others, back]
+    r = api.get("/api/runs?since=soon")
+    assert (r.status_code, r.json()) == (500, {"error": "could not convert string to float: 'soon'"})
+
+
+def test_since_adds_at_most_the_5000_newest_lines_timed_since_then(api: TestClient, sandbox: Sandbox) -> None:
+    at = "2026-12-31T10:00:00+00:00"
+    timed = [{"slug": "w", "key": f"PROJ-{i}", "status": "done", "at": at} for i in range(5001)]
+    untimed = [{"slug": "w", "key": "", "status": "done", "at": "x"} for _ in range(200)]
+    write_runs(sandbox, *timed, *untimed)
+    assert api.get("/api/runs?since=0").json() == [*timed[1:], *untimed]
 
 
 def test_progress_is_the_latest_step_of_each_ticket(api: TestClient, sandbox: Sandbox) -> None:

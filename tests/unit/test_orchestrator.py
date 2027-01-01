@@ -425,6 +425,58 @@ def test_a_human_step_stops_the_run_and_a_rerun_picks_up_after_it(
 
 
 @pytest.mark.usefixtures("notes")
+def test_a_cursor_whose_slug_now_holds_another_workflow_is_not_resumed(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Another workflow making the same slug was installed while this task waited for a person: resuming would run
+    its steps from this task's cursor. The run stops with the cursor kept, and goes on once its own is back."""
+    sandbox.spec("ship", {"id": "f1", "steps": [DEV, HUMAN, REV]})
+    state = sandbox.data / "runs" / "ship__PROJ-1.state.json"
+    assert run("ship") == 1
+    cursor = state.read_text()
+    assert json.loads(cursor)["id"] == "f1"
+    sandbox.spec("ship", {"id": "f9", "steps": [dict(REV, do="something else"), HUMAN, DEV]})
+    capsys.readouterr()
+    assert run("ship") == 1
+    assert capsys.readouterr().out == (
+        "NOT RESUMED: ship holds another workflow's steps now. Run PROJ-1 from the page, which installs its own "
+        "workflow again, to continue it.\n"
+    )
+    assert agents.steps() == ["dev"]
+    assert state.read_text() == cursor
+    sandbox.spec("ship", {"id": "f1", "steps": [DEV, HUMAN, REV]})
+    assert run("ship") == 0
+    assert agents.steps() == ["dev", "rev"]
+    assert not state.exists()
+
+
+@pytest.mark.usefixtures("notes")
+@pytest.mark.parametrize(
+    ("cursor_has", "spec_has"),
+    [({}, {"id": "f1"}), ({"id": None}, {"id": "f1"}), ({"id": "f1"}, {})],
+    ids=["a-cursor-from-before-ids", "a-cursor-an-install-with-no-id-wrote", "an-install-with-no-id"],
+)
+def test_a_cursor_or_install_with_no_id_cannot_tell_so_the_run_goes_on(
+    sandbox: Sandbox,
+    agents: Agents,
+    capsys: pytest.CaptureFixture[str],
+    cursor_has: dict[str, Any],
+    spec_has: dict[str, Any],
+) -> None:
+    """After an upgrade: an older page sent no id. Only two ids that differ say another workflow holds the slug."""
+    sandbox.spec("ship", {"steps": [DEV, HUMAN, REV]})
+    state = sandbox.data / "runs" / "ship__PROJ-1.state.json"
+    assert run("ship") == 1
+    state.write_text(json.dumps({k: v for k, v in json.loads(state.read_text()).items() if k != "id"} | cursor_has))
+    sandbox.spec("ship", spec_has | {"steps": [DEV, HUMAN, REV]})
+    capsys.readouterr()
+    assert run("ship") == 0
+    assert "(resuming ship PROJ-1 at step 3)" in capsys.readouterr().out
+    assert agents.steps() == ["dev", "rev"]
+    assert not state.exists()
+
+
+@pytest.mark.usefixtures("notes")
 def test_a_broken_cursor_starts_the_run_over(
     sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
 ) -> None:

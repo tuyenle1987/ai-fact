@@ -1,8 +1,8 @@
 """A task's numbers, measured from times the code wrote down: the orchestrator's lines in runs/progress.jsonl
 (never one an agent wrote with `ai-fact progress`) and the task's board.
 
-A task's life starts after the previous finished run (who done, status done) of the same factory and ticket, and
-ends with its own. Its numbers: total_s, waiting_s (every gap after a needs-you line), step_<n>_s (every gap after
+A task's life starts after the previous finished run (who done, status done or moved) of the same factory and
+ticket, and ends with its own. Its numbers: total_s, waiting_s (every gap after a needs-you line), step_<n>_s (every gap after
 a running line of step n), time_to_pr_s (to the first PR link posted in the life; missing without one) and
 review_rounds (the loop rounds the orchestrator counted, over every run of the task). save() keeps a finished
 task's numbers once per life in table task_stats of the memory database; typical() is each number's median
@@ -39,7 +39,8 @@ def _time(at: Any) -> float | None:
 
 
 def _finished(line: Mapping[str, Any]) -> bool:
-    return line.get("who") == "done" and line.get("status") == "done"
+    # a task that moved on to another factory finished in this one: a ticket that comes back is a new task
+    return line.get("who") == "done" and line.get("status") in ("done", "moved")
 
 
 def _task(slug: str, key: str) -> tuple[float, list[dict[str, Any]]]:
@@ -99,6 +100,8 @@ def measure(slug: str, key: str, rounds: int = 0, until: str | None = None) -> d
             name = f"step_{r['step']}_s"
             out[name] = out.get(name, 0.0) + nxt - t
     for p in board.read(slug, key):
+        if p.get("from") or p.get("kind") == "handoff":  # a move's note or copy: the PR is the factory before's
+            continue
         when = _time(p.get("at"))
         if when is not None and start <= when <= (math.inf if going else last) and PR_LINK.search(p["text"]):
             out["time_to_pr_s"] = when - start

@@ -116,7 +116,9 @@ Two modes, same page:
 
 A scheduled playbook runs headless: launchd calls `ai-fact run <name>` → the runner
 → `claude -p` restricted to that playbook's read-only tools. A workflow runs the
-same way on one ticket (`ai-fact run <workflow> PROJ-1234`).
+same way on one ticket (`ai-fact run <workflow> PROJ-1234`). Typed in a terminal, a run
+prints there, and the ticket's log says it is running, so the page and a moving task do
+not start that ticket a second time meanwhile.
 
 ## Tracking a task
 
@@ -200,6 +202,21 @@ rules added to one playbook, or a new playbook. Nothing is written until you app
 change in Main Hall → Playbooks, and approving only adds lines. The meeting isn't kept
 in the agents' sessions: only rules you approve reach them, on every later run of that
 workflow.
+
+**When a task finishes.** In a workflow's editor, "When a task finishes here, it can
+move to:" lists the other workflows. Tick none and a finished task is done, as before.
+Tick some and, after the team meeting, one more Claude call reads the task's board and
+decides: the task is done, or it moves to one of the ticked workflows with all its output.
+The next building's board then gets a note saying where the task came from and why,
+followed by a copy of every post (each marked with the workflow it came from), and the
+task runs there next on the same ticket. Main Hall → Tasks shows it as `moved → <name>`
+and adds the new task. A ticket moves at most 10 times a day; after that it is done. It
+does not move to a workflow where its task waits for you (at a person's step or a gate):
+the board says so, and you continue that task there first. Two workflows whose names make
+the same slug (two named "workflow", say) share one install: starting a task never lets one
+it can reach replace its own workflow's, a task moves to one of the two only while that one
+is installed, and a task waiting for you in one does not go on with the other's steps (run
+it from the page to continue it). Give them different names.
 
 ## A task's board
 

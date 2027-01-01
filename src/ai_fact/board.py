@@ -5,7 +5,8 @@
 
 The board is logs/<slug>__<KEY>.board.jsonl, or logs/<slug>.board.jsonl with no ticket, kept forever like
 the run log. Each line is one post: at, who, step, kind (step for a step's reply, post for an agent's own
-post, person, meeting) and text.
+post, person, meeting, decision for what happens at the task's end, handoff for a task moved here) and text.
+A post copied from another factory's board also holds from: the factory it was written in.
 """
 
 import datetime
@@ -45,8 +46,11 @@ def _cleaned(x: Any) -> Any:
     return x
 
 
-def entry(who: str, text: str, *, step: int | None = None, kind: str = "post") -> dict[str, Any]:
-    """One post as the board keeps it: cut to POST_MAX and cleaned, timed now."""
+def entry(
+    who: str, text: str, *, step: int | None = None, kind: str = "post", came_from: str | None = None
+) -> dict[str, Any]:
+    """One post as the board keeps it: cut to POST_MAX and cleaned, timed now. came_from, for a post copied from
+    another factory's board: the factory it was written in."""
     rec = {
         "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "who": who,
@@ -54,15 +58,26 @@ def entry(who: str, text: str, *, step: int | None = None, kind: str = "post") -
         "kind": kind,
         "text": text[-POST_MAX:] if kind == "step" else text[:POST_MAX],
     }
+    if came_from:
+        rec["from"] = came_from
     cleaned: dict[str, Any] = _cleaned(rec)
     return cleaned
 
 
-def post(slug: str, key: str, who: str, text: str, *, step: int | None = None, kind: str = "post") -> dict[str, Any]:
+def post(
+    slug: str,
+    key: str,
+    who: str,
+    text: str,
+    *,
+    step: int | None = None,
+    kind: str = "post",
+    came_from: str | None = None,
+) -> dict[str, Any]:
     """Add one post (its entry()) to the task's board and return it."""
     if not text.strip():
         raise ValueError("nothing to post")
-    rec = entry(who, text, step=step, kind=kind)
+    rec = entry(who, text, step=step, kind=kind, came_from=came_from)
     f = paths.board_file(slug, key)
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "ab+") as fh:
@@ -96,11 +111,13 @@ def read(slug: str, key: str = "") -> list[dict[str, Any]]:
 def _line(p: Mapping[str, Any]) -> str:
     who, kind = p.get("who") or "?", p.get("kind")
     text = "\n  ".join(p["text"].splitlines())  # indented: a post's own lines never pass for another post
+    # a post moved from another factory names it: its agents are that factory's, not this one's
+    src = f"[from {' '.join(str(p['from']).split())}] " if p.get("from") else ""
     if kind == "step":
-        return f"[{who}] {text}"
-    if kind in ("person", "meeting"):
-        return f"[{kind}] {text}"
-    return f"[{who} posted] {text}"
+        return f"{src}[{who}] {text}"
+    if kind in ("person", "meeting", "decision", "handoff"):
+        return f"{src}[{kind}] {text}"
+    return f"{src}[{who} posted] {text}"
 
 
 def render(posts: Sequence[Mapping[str, Any]], limit: int = PROMPT_MAX) -> str:

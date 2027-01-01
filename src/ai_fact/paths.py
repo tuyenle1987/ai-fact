@@ -46,6 +46,11 @@ def run_state(slug: str, key: str) -> Path:
     return runs_dir() / f"{slug}__{key or 'nokey'}.state.json"
 
 
+def start_lock() -> Path:
+    """Held while services.runs.starting starts a run, in whichever process that is."""
+    return runs_dir() / "start.lock"
+
+
 def progress_file() -> Path:
     return runs_dir() / "progress.jsonl"
 

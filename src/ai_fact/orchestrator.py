@@ -2,6 +2,8 @@
 agent, with that agent's persona + tools), handing its result down the line to the
 next agent. Handles the loop (review -> fix -> review, capped) and stops at a human
 step or a gate. Reads the structured plan written by the UI into runs/<slug>.json.
+At a task's end, after its team meeting, it is done, or it moves with all it posted to
+one of the factories the plan lists under next, which then runs it.
 
 Usage: ai-fact orchestrate <slug> [TICKET_KEY]
 
@@ -18,11 +20,13 @@ import re
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
-from ai_fact import board, claude, memory, paths, playbooks, taskstats
+from ai_fact import board, claude, memory, paths, playbooks, runner, taskstats
+from ai_fact.services import runs
+from ai_fact.services.names import clean_slug
 
 Step = dict[str, Any]
 
@@ -293,6 +297,230 @@ def hold_meeting(steps: Sequence[Step], slug: str, key: str, hist: Sequence[Sequ
         print(f"(the team meeting stopped: {e})", flush=True)
 
 
+MOVES_MAX = 10  # a ticket's moves in 24 hours: factories that keep handing it back to each other stop there
+DECIDER = (
+    "The {name} workflow has finished a task on {key}: its steps ran and its team met.\n"
+    "What {name} does: {desc}\n\n"
+    "The task's board, oldest first (each step's reply, what people posted, the team meeting's outcome):\n"
+    "{board}\n\n"
+    "The task can end here, or move with everything it posted to one of these workflows, which then runs it "
+    "(id: name: what it does):\n{candidates}\n\n"
+    'Answer "done" when nothing on the board calls for one of these workflows\' work, or the id of the one '
+    "workflow the board shows the ticket needs next. Say why in one line."
+)
+Pick = Mapping[str, str]  # a factory a task may move to: id, slug, name, desc
+
+
+def _seconds(at: Any) -> float | None:
+    try:
+        return datetime.datetime.fromisoformat(at).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _runs() -> list[dict[str, Any]]:
+    """The lines of runs.jsonl that are JSON objects, oldest first."""
+    try:
+        lines = paths.runs_log().read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    rows: list[Any] = []
+    for ln in lines:
+        with contextlib.suppress(ValueError):
+            rows.append(json.loads(ln))
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def moves_today(key: str) -> int:
+    """How often this ticket moved between factories in the 24 hours before now: its "moved" lines in runs.jsonl."""
+    since = datetime.datetime.fromisoformat(now()).timestamp() - 86400
+    rows = _runs()
+    return sum(
+        r.get("status") == "moved" and r.get("key") == key and (_seconds(r.get("at")) or 0) >= since for r in rows
+    )
+
+
+def capped(key: str) -> str | None:
+    """The board's note when the ticket has moved as often as it may in 24 hours, else None."""
+    if moves_today(key) < MOVES_MAX:
+        return None
+    return f"Done: {key or 'this task'} moved {MOVES_MAX} times in the last 24 hours, the most a ticket may."
+
+
+def waiting(slug: str, key: str) -> bool:
+    """Whether the ticket's task in slug waits for a person: its last run stopped at a person's step or a gate, or
+    left a resume cursor. A run started there now would carry on from that cursor, past the person's step."""
+    if paths.run_state(slug, key).exists():
+        return True
+    last = [r for r in _runs() if r.get("slug") == slug and r.get("key") == key][-1:]
+    return bool(last) and last[0].get("status") == "needs-you"
+
+
+def installed(slug: str) -> Any:
+    """The id of the workflow runs/<slug>.json was installed from: None for a playbook, or with no run-spec."""
+    try:
+        spec = json.loads(paths.run_spec(slug).read_text())
+    except (OSError, ValueError):
+        return None
+    return spec.get("id") if isinstance(spec, dict) else None
+
+
+def candidates(spec: Mapping[str, Any], slug: str) -> list[dict[str, str]]:
+    """The factories in the plan's next a task here may move to: each one installed as itself, never this one.
+    Another workflow or a playbook making the same slug holds its run-spec, and would run its own steps."""
+    listed = spec.get("next")
+    out: list[dict[str, str]] = []
+    for c in listed if isinstance(listed, list) else []:
+        if not (isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("slug"), str)):
+            continue
+        s = clean_slug(c["slug"])
+        if s != clean_slug(slug) and installed(s) == c["id"]:
+            out.append({"id": c["id"], "slug": s, "name": str(c.get("name") or s), "desc": str(c.get("desc") or "")})
+    return out
+
+
+def decision_prompt(
+    spec: Mapping[str, Any], slug: str, key: str, posts: Sequence[Mapping[str, Any]], cands: Sequence[Pick]
+) -> str:
+    return DECIDER.format(
+        name=str(spec.get("name") or slug),
+        key=key or "(no ticket)",
+        desc=str(spec.get("desc") or "(not described)"),
+        board=board.render(posts) or "(nothing posted)",
+        candidates="\n".join(f"- {c['id']}: {c['name']}: {c['desc'] or '(not described)'}" for c in cands),
+    )
+
+
+def decision_schema(cands: Sequence[Pick]) -> dict[str, Any]:
+    """The decider's answer: "done" or one candidate's id, and why."""
+    return {
+        "type": "object",
+        "required": ["decision", "why"],
+        "properties": {
+            "decision": {"type": "string", "enum": ["done", *(c["id"] for c in cands)]},
+            "why": {"type": "string"},
+        },
+    }
+
+
+def read_decision(res: Any, cands: Sequence[Pick]) -> tuple[Pick | None, str]:
+    """The candidate an answer moves the task to (None: done here) and why. Anything but "done" or a listed id is
+    done, and the why says what was wrong."""
+    if not isinstance(res, dict) or not isinstance(res.get("decision"), str):
+        return None, f"the decider gave no decision (it answered {json.dumps(res)[:200]})"
+    why = " ".join(str(res.get("why") or "").split())[:500] or "(no reason given)"
+    pick = res["decision"].strip()
+    if pick == "done":
+        return None, why
+    for c in cands:
+        if c["id"] == pick:
+            return c, why
+    return None, f"the decider answered {json.dumps(pick[:80])}, which is not a factory this task can move to"
+
+
+def decide(
+    spec: Mapping[str, Any], slug: str, key: str, posts: Sequence[Mapping[str, Any]], cands: Sequence[Pick]
+) -> tuple[Pick | None, str]:
+    """One claude call with no tools: done here, or the candidate to move to, and why."""
+    try:
+        res = playbooks.claude(
+            decision_prompt(spec, slug, key, posts, cands),
+            system=playbooks.ONLY_JSON,
+            schema=decision_schema(cands),
+            tag="decider",
+        )
+    except Exception as e:  # no claude, an error reply, or killed at the 15-minute cap
+        return None, f"the decider failed: {e}"
+    return read_decision(res, cands)
+
+
+def blocked(pick: Pick, key: str) -> str | None:
+    """Why the task cannot move to pick now, as its board says it, else None."""
+    there, who = pick["name"], key or "the no-ticket task"
+    if installed(pick["slug"]) != pick["id"]:
+        return f"Done: {there} is not installed any more."
+    if runner.latest_run(pick["slug"], key)[1]:
+        return f"Done: {who} is already running in {there}."
+    if waiting(pick["slug"], key):  # a person's step is never skipped: that task goes on when they continue it
+        return f"Done: {who} is waiting for a person in {there}: continue it there first."
+    return capped(key)  # again: another factory may have moved the ticket while this one decided
+
+
+def move(pick: Pick, why: str, name: str, slug: str, key: str, note: Callable[[str], None]) -> dict[str, Any] | None:
+    """The next factory's board gets a handoff post and a copy of every post of this task's, its run starts on the
+    same ticket, and runs.jsonl says moved. None when it cannot: this board says why, and so does the next one if
+    its run did not start."""
+    nxt, there = pick["slug"], pick["name"]
+    # checks to first log line as one start: a second move of the ticket into nxt at once finds this run going
+    with runs.starting(), contextlib.ExitStack() as held:
+        try:
+            reason = blocked(pick, key)
+            if reason:
+                note(reason)
+                return None
+            # opened before the start: the 5-move cap counts this line, so a move it cannot record never starts
+            record = held.enter_context(open(paths.runs_log(), "ab", buffering=0))
+            posts = taskstats.posts(slug, key)
+            board.post(
+                nxt, key, name, f"Moved here from {name}: {why.rstrip('.')}. What it posted follows.", kind="handoff"
+            )
+            for p in posts:
+                if p["text"].strip():  # a blank hand-edited line: nothing to move, and post() refuses it
+                    # no step number: on the next board it would read as that factory's own step
+                    who, kind, src = str(p.get("who") or "?"), str(p.get("kind") or "post"), str(p.get("from") or name)
+                    board.post(nxt, key, who, p["text"], kind=kind, came_from=src)
+        except Exception as e:
+            note(f"Done: the move to {there} stopped ({e}).")
+            return None
+        at = now()  # taken before the start, so the next run's first log line is never older than the move
+        try:
+            started = runs.start_run(nxt, key)
+        except Exception as e:
+            started = {"ok": False, "error": str(e)}
+        if started.get("ok"):
+            line = {
+                "slug": slug,
+                "key": key,
+                "status": "moved",
+                "to": nxt,
+                "toId": pick["id"],
+                "why": why,
+                "at": at,
+                "kind": "workflow",
+            }
+            with keep_going("record the move"):  # the next run is going: the task moved, written down or not
+                record.write((json.dumps(line) + "\n").encode())
+            return {"id": pick["id"], "slug": nxt, "name": there, "why": why, "at": at}
+    err = str(started.get("error") or "it did not start")  # its run did not start: nothing was recorded
+    note(f"Done: {there} did not start: {err}")
+    with keep_going("post to the board"):
+        board.post(nxt, key, name, f"The move from {name} did not start here: {err}", kind="handoff")
+    return None
+
+
+def hand_on(spec: Mapping[str, Any], slug: str, key: str) -> dict[str, Any] | None:
+    """A task's real end, after its meeting: None when it is done here, else where it moved ({id, slug, name, why,
+    at}), with its runs.jsonl line written. A move that cannot happen leaves the task done, and its board says why."""
+    cands = candidates(spec, slug)
+    if not cands:
+        return None  # nowhere to move: done, and no decision to make
+
+    def note(text: str) -> None:
+        with keep_going("post to the board"):
+            board.post(slug, key, "decision", text, kind="decision")
+
+    cap = capped(key)
+    if cap:  # no claude call at the cap
+        note(cap)
+        return None
+    pick, why = decide(spec, slug, key, taskstats.posts(slug, key), cands)
+    if pick is None:
+        note(f"Done: {why}")
+        return None
+    note(f"Move to {pick['name']}: {why}")
+    return move(pick, why, str(spec.get("name") or slug), slug, key, note)
+
+
 def main(argv: list[str] | None = None) -> NoReturn:
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 1:
@@ -326,6 +554,15 @@ def main(argv: list[str] | None = None) -> NoReturn:
     if state_file.exists():
         try:
             st = json.loads(state_file.read_text())
+            # another workflow making this slug was installed since the stop: its steps are not this task's. A cursor
+            # or run-spec with no id (an older page sent none) cannot tell, so it resumes as before ids
+            saved, now_id = st.get("id"), spec.get("id")
+            if saved and now_id and saved != now_id:
+                print(
+                    f"NOT RESUMED: {slug} holds another workflow's steps now. Run {key or 'this task'} from the "
+                    "page, which installs its own workflow again, to continue it."
+                )
+                sys.exit(1)
             i = st.get("i", 0)
             rounds = st.get("rounds", 0)
             # an agent step added since: meet again
@@ -341,7 +578,8 @@ def main(argv: list[str] | None = None) -> NoReturn:
     def save(at: int, met: bool) -> None:  # the cursor a re-run starts from
         with contextlib.suppress(Exception):
             outs_json = {str(k): list(v) for k, v in outs.items()}
-            state_file.write_text(json.dumps({"i": at, "rounds": rounds, "met": met, "hist": hist, "outs": outs_json}))
+            cursor = {"i": at, "rounds": rounds, "met": met, "hist": hist, "outs": outs_json, "id": spec.get("id")}
+            state_file.write_text(json.dumps(cursor))
 
     while i < len(steps):
         step = steps[i]
@@ -396,11 +634,19 @@ def main(argv: list[str] | None = None) -> NoReturn:
         save(len(steps), False)  # killed mid-meeting? the re-run holds only the meeting
         hold_meeting(steps, slug, key, hist, rounds)
         state_file.unlink(missing_ok=True)
-    progress(slug, key, len(steps), "done", status, rounds=rounds)
+    moved = None
+    if status == "done":  # its real end, after the meeting: done here, or on to the next factory
+        try:
+            moved = hand_on(spec, slug, key)
+        except Exception as e:  # a decision that breaks leaves the task done
+            print(f"(the decision stopped: {e})", flush=True)
+    final = "moved" if moved else status
+    progress(slug, key, len(steps), "done", final, rounds=rounds)
     if status == "done":  # once per finished task: a stop at a person's step is not its end
         with keep_going("save this task's numbers"):
             taskstats.save(slug, key, taskstats.measure(slug, key, rounds), taskstats.life(slug, key)[0]["at"])
-    with open(paths.runs_log(), "a") as f:
-        f.write(json.dumps({"slug": slug, "key": key, "status": status, "at": now(), "kind": "workflow"}) + "\n")
-    print(f"\nworkflow {slug} on {key or '(no ticket)'}: {status}")
+    if not moved:  # a move wrote its own line (where it went and why, which the page follows) as the run started
+        with open(paths.runs_log(), "a") as f:
+            f.write(json.dumps({"slug": slug, "key": key, "status": status, "at": now(), "kind": "workflow"}) + "\n")
+    print(f"\nworkflow {slug} on {key or '(no ticket)'}: {final}" + (f" to {moved['slug']}" if moved else ""))
     sys.exit(0 if status == "done" else 1)

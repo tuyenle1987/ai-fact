@@ -176,6 +176,25 @@ describe("what Install sends", () => {
     expect(run.loop).toEqual(flow.loop);
   });
 
+  it("a workflow's run-spec names it, and lists where its tasks may move: each workflow that exists, never itself", () => {
+    state.workflows = [
+      { ...flow, next: ["f2", "gone", "f1", "f3"] },
+      { id: "f2", name: "Review It", desc: "reviews the fix", next: ["f1"] },
+      { id: "f3", name: "Ship" },
+    ];
+    expect(curSel("wf:f1")?.run).toMatchObject({
+      id: "f1", // the server moves a task only to a slug whose run-spec holds the id it was offered
+      name: "Fix It",
+      desc: "",
+      next: [
+        { id: "f2", slug: "review-it", name: "Review It", desc: "reviews the fix" },
+        { id: "f3", slug: "ship", name: "Ship", desc: "" },
+      ],
+    });
+    expect(curSel("wf:f2")?.run).toMatchObject({ id: "f2", name: "Review It", desc: "reviews the fix" });
+    expect(curSel("wf:f3")?.run?.next).toEqual([]); // none set: the task is done there
+  });
+
   it("an agent: its agent file only", () => {
     expect(curSel("ag:a2")?.files).toEqual([{ path: "~/.claude/agents/developer.md", content: genAgent(state.agents[1]) }]);
   });

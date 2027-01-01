@@ -93,6 +93,20 @@ def test_time_to_pr_is_the_first_pr_link_on_the_board_and_missing_without_one() 
     assert "time_to_pr_s" not in taskstats.measure("w", "PROJ-9")
 
 
+def test_a_pr_link_a_move_brought_is_not_this_factorys_pr() -> None:
+    progress((at(1, "10:00"), 1, "rev", "running"), (at(1, "10:30"), 2, "rev2", "running"))
+    f = paths.board_file("w", "PROJ-8")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "a") as fh:  # as a move writes them, in the same second as this run's first line
+        note = "Moved here from Fix: https://github.com/o/r/pull/12 needs a review. What it posted follows."
+        fh.write(json.dumps({"at": at(1, "10:00"), "who": "Fix", "kind": "handoff", "text": note}) + "\n")
+        copy = {"at": at(1, "10:00"), "who": "dev", "kind": "step", "from": "Fix"}
+        fh.write(json.dumps(copy | {"text": "opened https://github.com/o/r/pull/12"}) + "\n")
+    assert "time_to_pr_s" not in taskstats.measure("w", "PROJ-8")
+    posted(at(1, "10:20"), "pushed a fix to https://github.com/o/r/pull/12")
+    assert taskstats.measure("w", "PROJ-8")["time_to_pr_s"] == 1200, "its own post of the link counts"
+
+
 def test_a_new_task_on_the_same_ticket_starts_fresh() -> None:  # Review Focus 5
     progress((at(1, "10:00"), 1, "dev", "running"), (at(1, "11:00"), 2, "done", "done"))
     posted(at(1, "10:30"), "https://github.com/o/r/pull/12")
@@ -104,6 +118,15 @@ def test_a_new_task_on_the_same_ticket_starts_fresh() -> None:  # Review Focus 5
     numbers = taskstats.measure("w", "PROJ-8")
     assert numbers["total_s"] == 1200
     assert "time_to_pr_s" not in numbers, "the PR link was the finished task's"
+
+
+def test_a_task_that_moved_on_finished_here_so_the_tickets_next_task_starts_fresh() -> None:
+    progress((at(1, "10:00"), 1, "dev", "running"), (at(1, "11:00"), 2, "done", "moved"))
+    posted(at(1, "10:30"), "https://github.com/o/r/pull/12")
+    assert taskstats.measure("w", "PROJ-8", until=at(2, "09:00"))["total_s"] == 3600, "it ends at its moved line"
+    progress((at(2, "09:00"), 1, "dev", "running"))  # the ticket came back
+    assert [r["at"] for r in taskstats.life("w", "PROJ-8")] == [at(2, "09:00")]
+    assert taskstats.posts("w", "PROJ-8") == [], "the moved task's posts are not this one's"
 
 
 def test_a_line_an_agent_writes_is_no_number() -> None:  # spec anti-goal: a number an agent guessed

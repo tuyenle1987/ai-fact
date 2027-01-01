@@ -175,6 +175,15 @@ export function genWorkflowTrigger(w: Workflow): string {
   return note + `# Run it on one ticket:\n` + run;
 }
 
+/** The workflows a task finished in w may move to, as its run-spec names them: each one that still exists, never w. */
+function nextOf(w: Workflow): { id: string; slug: string; name: string; desc: string }[] {
+  return (w.next || [])
+    .filter((id) => id !== w.id)
+    .map((id) => state.workflows.find((x) => x.id === id))
+    .filter((x): x is Workflow => Boolean(x))
+    .map((x) => ({ id: x.id, slug: slug(x.name), name: x.name || "", desc: x.desc || "" }));
+}
+
 export interface InstallFile {
   path: string;
   content: string;
@@ -237,6 +246,10 @@ export function curSel(sel?: string): Selection | null {
         steps: plan,
         loop: w.loop || {},
         transition: w.transition || "",
+        id: w.id, // a move goes only to the workflow its run-spec was installed from, not another with this slug
+        name: w.name || "", // the decider at a task's end says which workflow finished, and what it does
+        desc: w.desc || "",
+        next: nextOf(w),
         prompt: `Run KEY through the ${w.name || "workflow"} workflow. Do each step as the agent named in [brackets], loop where the skill says to, and stop at [human] steps.`,
       },
     };

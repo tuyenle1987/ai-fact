@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { paintFactory } from "../src/screens/factory";
-import { app, norm, replaceState } from "../src/state";
+import { app, norm, replaceState, state } from "../src/state";
 
 // jsdom has no WebGL: a scene that hands the test the screen's click-an-agent handler
 const scene = vi.hoisted(() => ({ pick: undefined as ((who: string) => void) | undefined }));
@@ -47,6 +47,19 @@ async function ask(reply: object): Promise<HTMLElement> {
   expect(fetch).toHaveBeenLastCalledWith("/api/reason", expect.objectContaining({ body: JSON.stringify({ agent: "dev", q: "what are you on?" }) }));
   return out;
 }
+
+describe("the tasks in a building", () => {
+  it("a moved task shows where it went", () => {
+    state.tasks = [
+      { id: "t1", ticket: "PROJ-12", wfId: "f1", status: "moved", movedTo: "Review It" },
+      { id: "t2", ticket: "PROJ-13", wfId: "f1", status: "done" },
+    ];
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("offline"))));
+    paintFactory();
+    const pills = [...document.querySelectorAll("#fac-queue .pill")].map((p) => p.textContent);
+    expect(pills).toEqual(["PROJ-12 · moved → Review It", "PROJ-13 · Done"]);
+  });
+});
 
 describe("asking an agent in its building", () => {
   it("an answer from a copy of its Claude Code session says so", async () => {

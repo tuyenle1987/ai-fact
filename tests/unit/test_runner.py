@@ -3,6 +3,7 @@ the refusals, the hand-offs to the orchestrator and the playbook jobs, and a wat
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -381,6 +382,32 @@ def test_a_run_by_hand_in_a_terminal_prints_there(sandbox: Sandbox, monkeypatch:
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     runner.own_log("w", "PROJ-1")
     assert not (sandbox.data / "logs").exists()
+
+
+def test_a_run_in_a_terminal_reads_as_going_in_its_log_until_it_ends(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its output stays in the terminal, but its log gets its start and end lines: the server and a move read the
+    ticket as running there (latest_run) and start no second run of it."""
+    sandbox.spec("review", {"kind": "workflow", "steps": [{"who": "a2", "name": "rev", "do": "review"}]})
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    calls: list[tuple[str, ...]] = []
+
+    def orchestrate(*argv: str) -> int:  # the run's work, under way
+        calls.append(argv)
+        assert runner.latest_run("review", "PROJ-8")[1] is True
+        return 0
+
+    monkeypatch.setattr(runner, "run_ai_fact", orchestrate)
+    assert run("review", "PROJ-8") == 0
+    assert calls == [("orchestrate", "review", "PROJ-8")]
+    assert runner.latest_run("review", "PROJ-8")[1] is False
+    out = capsys.readouterr().out
+    marker = out.splitlines()[0]
+    assert re.fullmatch(rf"=== run review PROJ-8 \S+ pid={os.getpid()} ===", marker), out
+    assert out == f"{marker}\n=== end: done ===\n", "the terminal gets the output"
+    log = (sandbox.data / "logs" / "review__PROJ-8.log").read_text()
+    assert log == f"{marker}\n(run in a terminal: its output is there, not in this log)\n=== end: done ===\n"
 
 
 def test_a_run_started_by_launchd_or_the_server_writes_everything_to_its_log(sandbox: Sandbox) -> None:
