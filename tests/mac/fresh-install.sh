@@ -1,8 +1,8 @@
 #!/bin/bash
 # install.sh on this Mac as a new user runs it (a throwaway HOME, none of this shell's PATH, real downloads), then
 # the whole first run in Google Chrome with a real Claude (web/fresh/first-run.spec.ts), with one sign-in by the
-# person. Needs the network, Google Chrome and `make setup`; about 10 minutes, and a few small Claude calls. The
-# screenshots and install.sh's output stay in web/test-results/fresh.
+# person, or none with a Claude token (README.md). Needs the network, Google Chrome and `make setup`; about 10 minutes,
+# and a few small Claude calls. The screenshots and install.sh's output stay in web/test-results/fresh.
 set -euo pipefail
 
 [ "$(uname -s)" = Darwin ] || {
@@ -18,6 +18,19 @@ for c in /opt/homebrew/bin/claude /usr/local/bin/claude; do
   }
 done
 cd "$(dirname "$0")/../.."
+# a Claude token, trimmed, signs the new user's Claude Code in instead of the person: it goes down a pipe into the
+# environment install.sh runs in, so no argv holds it
+token_file=${AI_FACT_TEST_TOKEN_FILE:-$HOME/.config/ai-fact/test-claude-token}
+token=
+[ ! -r "$token_file" ] || token=$(<"$token_file")
+token=${token#"${token%%[![:space:]]*}"}
+token=${token%"${token##*[![:space:]]}"}
+if [[ $token == *[[:space:]]* ]]; then
+  echo "FAIL $token_file holds more than the token: save only the token claude setup-token prints" >&2
+  exit 1
+fi
+signin=person
+[ -z "$token" ] || signin=token
 port=${AI_FACT_MAC_PORT:-8793} # not 8787: install.sh would open an ai-fact already running there instead
 box=$(mktemp -d "${TMPDIR:-/tmp}/ai-fact-fresh-mac.XXXXXX")
 home=$box/home
@@ -85,9 +98,15 @@ chmod +x "$box/shims/security"
 
 echo "Running install.sh as a new user: nothing installed, and none of this shell's PATH or variables"
 # BROWSER for the server's Python, whose webbrowser asks osascript, not open
-(cd "$home/ai-fact" && exec env -i HOME="$home" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
-  LANG=en_US.UTF-8 TMPDIR="$box/tmp/" PATH="$box/shims:/usr/bin:/bin:/usr/sbin:/sbin" BROWSER="$box/shims/open" \
-  PORT="$port" ./install.sh) >"$box/install.log" 2>&1 &
+vars=(HOME="$home" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color LANG=en_US.UTF-8 TMPDIR="$box/tmp/"
+  PATH="$box/shims:/usr/bin:/bin:/usr/sbin:/sbin" BROWSER="$box/shims/open" PORT="$port")
+if [ "$signin" = token ]; then # bash reads it from the pipe into the variable Claude Code reads, for install.sh
+  printf '%s\n' "$token" | (cd "$home/ai-fact" && exec env -i "${vars[@]}" /bin/bash -c \
+    'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec ./install.sh </dev/null') \
+    >"$box/install.log" 2>&1 &
+else
+  (cd "$home/ai-fact" && exec env -i "${vars[@]}" ./install.sh) >"$box/install.log" 2>&1 &
+fi
 pid=$!
 # uv, Python and Node come down, the page is built, and the server opens the page once it listens
 for _ in $(seq 600); do
@@ -106,8 +125,14 @@ for f in .local/bin/uv Library/Caches/ai-fact/node/bin/node .local/bin/ai-fact; 
   if [ -x "$home/$f" ]; then pass "~/$f is in the new HOME"; else fail "no ~/$f in the new HOME"; fi
 done
 
-echo "The first run in Google Chrome with a new profile. When Claude's sign-in page opens in your browser, sign in"
-if (cd web && AI_FACT_FRESH_OPENED="$box/opened.log" npx playwright test -c playwright.fresh.config.ts); then
+if [ "$signin" = token ]; then
+  echo "The first run in Google Chrome with a new profile, signed in by the Claude token in $token_file"
+else
+  echo "The first run in Google Chrome with a new profile. When Claude's sign-in page opens in your browser, sign in"
+fi
+# the spec hears the mode, never the token
+if (cd web && AI_FACT_FRESH_OPENED="$box/opened.log" AI_FACT_FRESH_SIGNIN=$signin npx playwright test \
+  -c playwright.fresh.config.ts); then
   pass "the first run in Chrome: the advisor, the setup guide, the settings, an agent, a factory and a task done"
 else
   fail "the first run in Chrome: see $out"

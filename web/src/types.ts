@@ -237,7 +237,7 @@ export interface AgentChat {
 }
 
 export interface AdvisorStatus {
-  macos: boolean; // the one system the advisor installs Claude Code on, for now
+  canInstall: boolean; // this is macOS or Linux, the systems the advisor installs Claude Code on
   installed: boolean;
   version: string | null;
   loggedIn: boolean;

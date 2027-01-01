@@ -1,5 +1,5 @@
-// The one chat box, for the advisor and for every agent. The advisor checks the Mac, installs Claude Code, has the
-// person sign in, then chats about the setup; an agent shows its latest work, then answers from its Claude Code
+// The one chat box, for the advisor and for every agent. The advisor checks this computer, installs Claude Code, has
+// the person sign in, then chats about the setup; an agent shows its latest work, then answers from its Claude Code
 // session or its memory. Whoever it is open to, every line is plain text.
 import { getJSON, post, query } from "../api";
 import { byId, esc, maybeId, toast } from "../helpers";
@@ -219,12 +219,12 @@ async function until(live: () => boolean, done: (s: AdvisorStatus) => boolean): 
 
 async function flow(live: () => boolean): Promise<void> {
   try {
-    say("Checking your Mac…");
+    say("Checking this computer…");
     let s: AdvisorStatus | null = await getJSON<AdvisorStatus>("/api/advisor");
     if (!live()) return;
     if (s.installed) say(`✓ Claude Code ${s.version}`);
-    else if (!s.macos) {
-      say(`I can install Claude Code only on macOS for now. Here, install it as ${SETUP_URL} says, then open me again.`);
+    else if (!s.canInstall) {
+      say(`I can install Claude Code only on macOS and Linux. Here, install it as ${SETUP_URL} says, then open me again.`);
       return;
     } else {
       let log = "";

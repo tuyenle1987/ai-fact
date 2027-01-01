@@ -37,10 +37,9 @@ It installs only what is missing, each from its own source:
 Then it builds the page, installs the `ai-fact` command with uv, runs `ai-fact setup`, and starts
 ai-fact, which opens in your browser (on Linux, when no browser opens, go to the address it prints).
 There the advisor next to the Main Hall finishes the setup: it installs Claude Code with Claude's
-official installer and asks you to sign in to your Claude account (see [Advisor](#advisor)). On
-Linux, install Claude Code by hand instead, as [its setup page](https://code.claude.com/docs/en/setup)
-says, then sign in with `claude auth login`. Keep the window open while ai-fact runs: Ctrl+C in it
-stops ai-fact. Next time, start it with `ai-fact serve --open`.
+official installer and asks you to sign in to your Claude account (see [Advisor](#advisor)). Keep
+the window open while ai-fact runs: Ctrl+C in it stops ai-fact. Next time, start it with
+`ai-fact serve --open`.
 
 It is safe to re-run. A re-run downloads only what is still missing and builds the page and the
 command again from the folder; if ai-fact is already running, it opens the page instead of
@@ -75,15 +74,38 @@ run `npm run dev` in `web/` (it rebuilds on every save) next to `uv run ai-fact 
 `make check` runs CI's gates: ruff, mypy and pytest with coverage for the Python package;
 ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the page
 (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). `make check-linux` runs the same checks in a
-Linux container, and needs Docker. `make check-install-linux` runs `install.sh` on a fresh Ubuntu
-box in a container, up to the page it opens in a real Firefox there; it needs Docker and the network.
+Linux container, and needs Docker.
 
-`make check-install-mac` runs install.sh on this Mac the way a new user would, then drives the
-whole first run in Google Chrome with a real Claude. The advisor installs Claude Code, you sign in
-once, and then the test saves the settings, makes an agent and a factory, and runs one task to
-done. It needs the network, Chrome and `make setup`, takes about 10 minutes, and makes a few small
-Claude calls on your account. It stops at once on a Mac with Claude Code in `/opt/homebrew/bin` or
-`/usr/local/bin`, since a new user's ai-fact would use that one and install nothing.
+### Checking a fresh install
+
+Two checks run a fresh install and then its whole first run with a real Claude: the advisor
+installs Claude Code, a Claude token (or, on the Mac, your one sign-in) signs it in, the setup guide
+answers one turn, and the check saves the settings, makes an agent and a factory, and runs one task
+to done. Each makes a few small Claude calls on your account.
+
+- `make check-install-linux` runs `install.sh` on a fresh Ubuntu box in a container, and the first
+  run in the page it opens in a real Firefox there. It needs Docker, the network and a Claude
+  token: without one, its last step fails and says where the token goes.
+- `make check-install-mac` runs install.sh on this Mac the way a new user would, then the first run
+  in Google Chrome. It needs the network, Chrome and `make setup`, and takes about 10 minutes. With
+  a Claude token no one needs to be there; without one, you sign in once, in the page Claude opens
+  in your browser. It stops at once on a Mac with Claude Code in `/opt/homebrew/bin` or
+  `/usr/local/bin`, since a new user's ai-fact would use that one and install nothing.
+
+The Claude token stands in for your sign-in click: Claude Code reads it from
+`CLAUDE_CODE_OAUTH_TOKEN`, so the advisor finds it signed in and goes on to All set. Make it once:
+
+1. In your own terminal, run `claude setup-token`, sign in, and copy the token it prints.
+2. Save it where only you can read it: run
+   `(umask 077 && mkdir -p ~/.config/ai-fact && cat >~/.config/ai-fact/test-claude-token)`, paste
+   the token, press Enter, then Ctrl+D. For a file that is there already, also run
+   `chmod 600 ~/.config/ai-fact/test-claude-token`.
+
+`AI_FACT_TEST_TOKEN_FILE` names another file. The checks read the file themselves and hand the
+token to the new install's environment: it is never printed, never on a command line and never in
+a file that outlives the run. A wrong or expired token still counts as signed in, because Claude
+refuses it only at the first real call, the setup guide's answer: there the check fails and says
+to make a new one.
 
 ## Advisor
 
@@ -96,7 +118,8 @@ It says what it is doing, one line per step, and does the step itself:
 
 1. It checks whether Claude Code is installed and signed in.
 2. When Claude Code is missing, it installs it with Claude's official installer
-   (`curl -fsSL https://claude.ai/install.sh | bash`), on macOS only for now.
+   (`curl -fsSL https://claude.ai/install.sh | bash`), on macOS and Linux; elsewhere it says to
+   install it as [its setup page](https://code.claude.com/docs/en/setup) says.
 3. The one step it needs you for: signing in to your Claude account. It opens Claude's sign-in
    page in your browser (`claude auth login`) and waits, up to 10 minutes, until you are signed in.
 4. Then it says All set and chats.

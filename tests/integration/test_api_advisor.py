@@ -51,8 +51,8 @@ def nothing_left_running(sandbox: Sandbox) -> Iterator[None]:
 
 
 @pytest.fixture
-def on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(advisor, "macos", lambda: True)
+def installable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(advisor, "can_install", lambda: True)
 
 
 def until(ok: Callable[[], Any], what: str, limit: float = 10) -> Any:
@@ -85,9 +85,9 @@ def started(sandbox: Sandbox, *argv: str) -> list[dict[str, Any]]:
 # ---------- the status ----------
 
 
-def test_with_claude_code_installed_and_signed_in_the_status_says_so(api: TestClient, on_macos: None) -> None:
+def test_with_claude_code_installed_and_signed_in_the_status_says_so(api: TestClient, installable: None) -> None:
     assert api.get("/api/advisor").json() == {
-        "macos": True,
+        "canInstall": True,
         "installed": True,
         "version": "2.1.0",  # the fake prints "2.1.0 (Claude Code)"
         "loggedIn": True,
@@ -97,12 +97,12 @@ def test_with_claude_code_installed_and_signed_in_the_status_says_so(api: TestCl
     }
 
 
-@pytest.mark.parametrize(("system", "macos"), [("Darwin", True), ("Linux", False)])
-def test_macos_is_the_system_the_installer_runs_on(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch, system: str, macos: bool
+@pytest.mark.parametrize(("system", "can"), [("Darwin", True), ("Linux", True), ("Windows", False), ("FreeBSD", False)])
+def test_macos_and_linux_are_the_systems_the_installer_runs_on(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, system: str, can: bool
 ) -> None:
     monkeypatch.setattr(advisor.platform, "system", lambda: system)
-    assert api.get("/api/advisor").json()["macos"] is macos
+    assert api.get("/api/advisor").json()["canInstall"] is can
 
 
 def test_of_the_auth_status_only_logged_in_is_read_and_the_rest_goes_nowhere(
@@ -179,7 +179,7 @@ class Installer:
 
 
 @pytest.fixture
-def installer(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, on_macos: None) -> Installer:
+def installer(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, installable: None) -> Installer:
     box = Installer(
         sandbox.home / ".local" / "bin" / "claude", sandbox.home.parent / "runs.log", sandbox.home.parent / "hold"
     )
@@ -204,7 +204,7 @@ def test_install_runs_claude_codes_official_installer_once_and_answers_with_the_
     body = r.json()
     assert (body["ok"], body["log"]) == (True, "Setting up Claude Code...\n100%\nClaude Code successfully installed!")
     assert body["status"] | {"history": []} == {
-        "macos": True,
+        "canInstall": True,
         "installed": True,
         "version": "2.1.0",
         "loggedIn": True,
@@ -220,18 +220,18 @@ def test_install_runs_claude_codes_official_installer_once_and_answers_with_the_
     assert Path(run["cwd"]).resolve() == sandbox.data.resolve()
 
 
-def test_install_off_macos_is_a_400_and_runs_nothing(
+def test_install_off_macos_and_linux_is_a_400_and_runs_nothing(
     api: TestClient, sandbox: Sandbox, installer: Installer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(advisor, "macos", lambda: False)
+    monkeypatch.setattr(advisor, "can_install", lambda: False)
     r = api.post("/api/advisor/install", json={})
     assert r.status_code == 400
-    assert r.json()["error"].startswith("The advisor installs Claude Code on macOS only for now.")
+    assert r.json()["error"].startswith("The advisor installs Claude Code on macOS and Linux only.")
     assert not sandbox.curl_log.exists()
     assert started(sandbox, *INSTALLER) == []
 
 
-def test_install_with_claude_code_there_runs_nothing(api: TestClient, sandbox: Sandbox, on_macos: None) -> None:
+def test_install_with_claude_code_there_runs_nothing(api: TestClient, sandbox: Sandbox, installable: None) -> None:
     body = api.post("/api/advisor/install", json={}).json()
     assert (body["ok"], body["log"], body["status"]["installed"]) == (True, "Claude Code is already installed.", True)
     assert not sandbox.curl_log.exists()
@@ -248,7 +248,7 @@ def test_while_an_install_runs_the_status_says_so_and_a_second_one_is_a_409(
     try:
         until(lambda: installer.runs.exists(), "the installer runs")
         s = api.get("/api/advisor").json()
-        assert (s["macos"], s["installing"], s["signingIn"], s["installed"]) == (True, True, False, False)
+        assert (s["canInstall"], s["installing"], s["signingIn"], s["installed"]) == (True, True, False, False)
         second = api.post("/api/advisor/install", json={})
         assert (second.status_code, second.json()) == (
             409,

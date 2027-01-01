@@ -588,8 +588,7 @@ def test_a_fresh_linux_box_gets_uv_and_nodes_linux_build_then_becomes_ai_fact_se
     assert r.out.endswith(
         f"    ai-fact runs at http://localhost:{linux.port}: open it in your browser.\n"
         "    Keep this window open while you use it: Ctrl+C here stops it.\n"
-        "    Install Claude Code by hand, as https://code.claude.com/docs/en/setup says,"
-        " then sign in: claude auth login\n"
+        "    The advisor in the page finishes the setup: it installs Claude Code and asks you to sign in.\n"
     )
     assert f"    Using Node v24.24.0 from {node}\n" in r.out
     assert sorted(p.name for p in node.parent.iterdir()) == ["node"], "no tarball or half-made folder left"

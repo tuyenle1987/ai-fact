@@ -20,7 +20,7 @@ from ai_fact import board, claude, paths, playbooks
 from ai_fact.services import chats
 from ai_fact.services import state as saved
 
-# Claude Code's official macOS install (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
+# Claude Code's official install for macOS and Linux (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
 INSTALLER = ["bash", "-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
 INSTALL_TIMEOUT = 300  # seconds
 LOGIN_TIMEOUT = 600  # seconds a sign-in waits for the browser before it is stopped
@@ -41,16 +41,16 @@ class Busy(Exception):
 # ---------- is Claude Code ready ----------
 
 
-def macos() -> bool:
-    """Where the installer runs: it is Claude Code's macOS install."""
-    return platform.system() == "Darwin"
+def can_install() -> bool:
+    """Where the installer runs: it is Claude Code's install for macOS and Linux."""
+    return platform.system() in ("Darwin", "Linux")
 
 
 def status() -> dict[str, Any]:
     """Installed (its --version ran), that version, signed in, what is running, and the chat so far."""
     version = _version()
     return {
-        "macos": macos(),
+        "canInstall": can_install(),
         "installed": version is not None,
         "version": version,
         "loggedIn": version is not None and _logged_in(),
@@ -92,11 +92,11 @@ def history(n: int = HISTORY) -> list[dict[str, str]]:
 
 
 def install() -> dict[str, Any]:
-    """Claude Code's official installer, when Claude Code is missing: macOS only for now, one at a time, stopped
-    after INSTALL_TIMEOUT. ok, the last lines it printed, and the status after it."""
-    if not macos():
+    """Claude Code's official installer, when Claude Code is missing: on macOS and Linux only, one at a time,
+    stopped after INSTALL_TIMEOUT. ok, the last lines it printed, and the status after it."""
+    if not can_install():
         raise ValueError(
-            "The advisor installs Claude Code on macOS only for now. "
+            "The advisor installs Claude Code on macOS and Linux only. "
             "Elsewhere, install it as https://code.claude.com/docs/en/setup says."
         )
     if not INSTALLING.acquire(blocking=False):

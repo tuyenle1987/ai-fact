@@ -32,7 +32,7 @@ def read_status() -> dict[str, Any]:
 @router.post(
     "/api/advisor/install",
     response_model=AdvisorInstall,
-    responses=refusals("not macOS"),
+    responses=refusals("not macOS or Linux"),
 )
 def install(body: IgnoredBody = None) -> Any:
     try:

@@ -1,8 +1,8 @@
 #!/bin/bash
 # install.sh on a fresh Linux box: the copy's files, as an unzipped download holds them, streamed into a stock
 # container (docker run --rm: nothing mounted, no port published), where each step prints PASS or FAIL; then, on the
-# desktop it adds there, the page install.sh opens in Firefox, whose screenshot comes back here. It needs Docker and
-# the network, and takes a few minutes. AI_FACT_LINUX_IMAGE and AI_FACT_LINUX_PLATFORM pick another image and platform.
+# desktop it adds there, the page install.sh opens in Firefox and the whole first run in it, with a Claude token. It
+# needs Docker and the network. AI_FACT_LINUX_IMAGE and AI_FACT_LINUX_PLATFORM pick another image and platform.
 set -euo pipefail
 
 if [ "${1:-}" != --inside ]; then
@@ -14,6 +14,18 @@ if [ "${1:-}" != --inside ]; then
     exit 1
   fi
   cd "$(dirname "$0")/../.."
+  # step f's Claude token, trimmed: it goes into the box as the first line of the stream, so no argv holds it
+  token_file=${AI_FACT_TEST_TOKEN_FILE:-$HOME/.config/ai-fact/test-claude-token}
+  token=
+  [ ! -r "$token_file" ] || token=$(<"$token_file")
+  token=${token#"${token%%[![:space:]]*}"}
+  token=${token%"${token##*[![:space:]]}"}
+  if [[ $token == *[[:space:]]* ]]; then
+    echo "FAIL $token_file holds more than the token: save only the token claude setup-token prints" >&2
+    exit 1
+  fi
+  said="no Claude token: none in $token_file"
+  [ -z "$token" ] || said="the Claude token in $token_file"
   tmp=${TMPDIR:-/tmp}
   shots=$(mktemp -d "${tmp%/}/ai-fact-install-check.XXXXXX")
   keep() { # the check's lines, less each screenshot it sends as base64 between its marks, which lands in $shots
@@ -32,13 +44,17 @@ if [ "${1:-}" != --inside ]; then
       fi
     done
   }
-  echo "Streaming the copy's files into a fresh $image${platform:+ for $platform}"
-  git ls-files -z --cached --others --exclude-standard |
-    while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | # a file deleted since is in no download
-    COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
-    docker run --rm -i --init --name "ai-fact-install-check-$$" ${platform:+--platform "$platform"} "$image" bash -c '
-      mkdir ~ubuntu/ai-fact && tar -xf - -C ~ubuntu/ai-fact --no-same-owner && chown -R ubuntu: ~ubuntu/ai-fact &&
-      exec bash ~ubuntu/ai-fact/tests/linux/fresh-install.sh --inside' | keep && rc=0 || rc=$?
+  echo "Streaming the copy's files into a fresh $image${platform:+ for $platform}, with $said"
+  {
+    printf '%s\n' "$token" # a builtin: its line is in no process's argv
+    git ls-files -z --cached --others --exclude-standard |
+      while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | # one deleted since is in no download
+      COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf -
+  } | docker run --rm -i --init --name "ai-fact-install-check-$$" ${platform:+--platform "$platform"} "$image" bash -c '
+      IFS= read -r token && mkdir ~ubuntu/ai-fact && tar -xf - -C ~ubuntu/ai-fact --no-same-owner &&
+      chown -R ubuntu: ~ubuntu/ai-fact &&
+      AI_FACT_CHECK_TOKEN=$token exec bash ~ubuntu/ai-fact/tests/linux/fresh-install.sh --inside' |
+    keep && rc=0 || rc=$?
   if [ -n "$(ls "$shots")" ]; then
     echo "The screenshots, on this machine: $shots ($(cd "$shots" && echo *))"
   else
@@ -48,6 +64,8 @@ if [ "${1:-}" != --inside ]; then
 fi
 
 # Inside, as root. The user ubuntu runs install.sh in a login shell, as a new terminal would.
+token=${AI_FACT_CHECK_TOKEN-} # the Claude token the stream began with, or none
+unset AI_FACT_CHECK_TOKEN     # out of every step's environment: step c hands it to the server's session alone
 home=~ubuntu
 copy=$home/ai-fact
 work=/run/ai-fact-check # the check's own files, which no step may count as installed
@@ -142,8 +160,13 @@ else
   exit 1
 fi
 t0=$SECONDS
+# with a token, this session has it as Claude Code reads it, so the server and each claude it runs are signed in: su -
+# clears the environment but for what it is told to keep
+kept=
+[ -z "$token" ] || kept=--whitelist-environment=CLAUDE_CODE_OAUTH_TOKEN
 {
-  as_user "export $session; cd ~/ai-fact && exec ./install.sh" >"$work/install.log" 2>&1 && rc=0 || rc=$?
+  CLAUDE_CODE_OAUTH_TOKEN=$token su - ubuntu ${kept:+"$kept"} -c "export $session; cd ~/ai-fact && exec ./install.sh" \
+    </dev/null >"$work/install.log" 2>&1 && rc=0 || rc=$?
   echo "$rc" >"$work/rc"
 } &
 until pinged || [ -e "$work/rc" ] || [ $((SECONDS - t0)) -ge 1800 ]; do sleep 2; done
@@ -271,10 +294,11 @@ except Exception as e:
 try:
     code, body = get("/api/advisor")
     adv = json.loads(body)
+    # the page may have started the install already; browser.py reads the advisor saying Claude Code was missing
     say(
-        code == 200 and adv["installed"] is False and adv["macos"] is False,
-        f"d. GET /api/advisor says installed {json.dumps(adv['installed'])} and macos {json.dumps(adv['macos'])}:"
-        " Claude Code is not installed, and this is not macOS",
+        code == 200 and adv["canInstall"] is True,
+        f"d. GET /api/advisor says canInstall {json.dumps(adv['canInstall'])}: the advisor installs Claude Code on this"
+        f" box (so far installing {json.dumps(adv['installing'])}, installed {json.dumps(adv['installed'])})",
     )
 except Exception as e:
     say(False, f"d. GET /api/advisor: {e!r}")
@@ -306,6 +330,14 @@ else
   tail -20 <<<"$out"
 fi
 user env $session "$py" -I "$copy/tests/linux/browser.py" tabs || failed=1
+
+echo "    f. the whole first run in that Firefox, signed in by the Claude token"
+if [ -n "$token" ]; then
+  user env $session "$py" -I "$copy/tests/linux/browser.py" run "$work/screen/Xvfb_screen0" || failed=1
+else
+  fail "f. no Claude token: make one with claude setup-token and save it in ~/.config/ai-fact/test-claude-token, or" \
+    "the file AI_FACT_TEST_TOKEN_FILE names (README.md, Checking a fresh install)"
+fi
 
 if [ "$failed" = 0 ]; then
   echo "PASS every step, in $((SECONDS / 60)) min $((SECONDS % 60)) s"

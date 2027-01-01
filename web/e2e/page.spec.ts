@@ -110,7 +110,7 @@ test("a first visit opens the advisor by itself: it checks Claude Code and the s
   const steps = page.locator("#chat-top");
   await expect(page.locator("#chat-who")).toHaveValue("advisor"); // the one chat box, open to the advisor
   await expect(steps).toContainText("All set. Ask me anything, or start the setup guide.");
-  await expect(steps).toHaveText(/^Checking your Mac…\s*✓ Claude Code 2\.1\.0\s*✓ Signed in to Claude\s*All set\./); // the fake claude
+  await expect(steps).toHaveText(/^Checking this computer…\s*✓ Claude Code 2\.1\.0\s*✓ Signed in to Claude\s*All set\./); // the fake claude
   await page.click("#adv-guide");
   await expect(page.locator("#chat-msgs")).toContainText("fake reply (session "); // a Claude Code session of its own
   await expect(page.locator("#chat-send")).toBeEnabled();

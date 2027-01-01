@@ -153,8 +153,9 @@ def test_setup_vector_says_whether_an_embedder_is_there_and_never_installs_one(
 
 MISSING = (
     "WARNING: Claude Code CLI 'claude' not found.\n"
-    "         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor\n"
-    "         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup\n"
+    "         On macOS and Linux the advisor in the page installs it: start ai-fact serve --open, then\n"
+    "         the advisor next to the Main Hall takes it from there.\n"
+    "         Elsewhere: https://code.claude.com/docs/en/setup\n"
 )
 
 

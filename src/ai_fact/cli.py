@@ -119,8 +119,9 @@ def setup(
     """Make the data dir and seed config.json from the starter examples. Safe to re-run."""
     if not shutil.which(paths.claude_bin()):
         print("WARNING: Claude Code CLI 'claude' not found.")
-        print("         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor")
-        print("         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup")
+        print("         On macOS and Linux the advisor in the page installs it: start ai-fact serve --open, then")
+        print("         the advisor next to the Main Hall takes it from there.")
+        print("         Elsewhere: https://code.claude.com/docs/en/setup")
     for d in (paths.skills_dir(), paths.agents_dir(), paths.runs_dir(), paths.logs_dir()):
         d.mkdir(parents=True, exist_ok=True)
     cfg = paths.config_file()

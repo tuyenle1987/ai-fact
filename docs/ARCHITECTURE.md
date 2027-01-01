@@ -286,9 +286,11 @@ before it starts one.
 
 The advisor (`services/advisor.py`, `routes/advisor.py`) is the one part that installs and signs in.
 `GET /api/advisor` runs `claude --version` and `claude auth status --json`, of which it reads only
-`loggedIn` (the rest names the account), and says whether an install or a sign-in is running.
+`loggedIn` (the rest names the account), and says whether an install or a sign-in is running and
+whether the installer runs here (`canInstall`: macOS or Linux).
 `POST /api/advisor/install` runs Claude Code's official installer, a constant command, on macOS
-only, one at a time (409), in its own process group, stopped after 5 minutes.
+and Linux only (elsewhere a 400), one at a time (409), in its own process group, stopped after 5
+minutes.
 `POST /api/advisor/login` starts `claude auth login` in the background with stdin closed and its
 output discarded (it prints a one-time sign-in link), one at a time, stopped after 10 minutes, and
 answers at once; the page polls the status. `POST /api/advisor/chat` is one turn in the advisor's
@@ -399,18 +401,28 @@ and runs `install.sh` there as its user, from the stop for the missing curl to t
 which it then checks from inside the container. That full run is on a desktop the check adds first
 (Firefox from Mozilla's APT repository, on an Xvfb screen), so `install.sh`'s own `serve --open`
 opens the page in a real Firefox; `tests/linux/browser.py` reads it there over Marionette (the
-advisor's lines, the map's WebGL pixels) and sends a screenshot of the screen back to the host. It
-needs Docker and the network, and takes a few minutes.
+advisor's lines, the map's WebGL pixels) and sends a screenshot of the screen back to the host.
+Its last step, f, is the whole first run in that page, the steps the Mac check's spec takes (below),
+driven over Marionette by `browser.py run`, with a few screenshots back; it also checks for Claude
+Code, the agent and the factory's skill in ubuntu's HOME. It needs Docker, the network and a Claude
+token: the token is the first line of the stream, ahead of the files, so it is on no command line
+and not in the container's config (`docker inspect` does not show it, though `docker exec` could
+read a process's environment while the box runs), and `su --whitelist-environment` keeps it for
+the login session that runs `install.sh`. Without a token, step f fails at once.
 
 `make check-install-mac` (not in `make check` or CI) runs `tests/mac/fresh-install.sh`. It copies
 the files an unzipped download holds into a throwaway HOME and runs `install.sh` there with none of
 the shell's PATH or variables, so uv, Python and Node come down for real. A stand-in for macOS's
 `open` notes the page the server opens, and passes Claude's sign-in page on to the real `open`.
+With a Claude token, the script writes it to the stdin of a `bash -c` that reads it into
+`CLAUDE_CODE_OAUTH_TOKEN` and runs `install.sh`, so the server and each claude it runs are signed in,
+and the spec hears only the mode (`AI_FACT_FRESH_SIGNIN=token`).
 A stand-in for the keychain tool `security` says there is no keychain, so Claude Code keeps the
 sign-in in a file in the throwaway HOME, which is deleted with it. Then
 `web/fresh/first-run.spec.ts`, with its own config `web/playwright.fresh.config.ts`, drives that
 page in Google Chrome with a new profile:
-- the advisor installs Claude Code with Claude's installer, and the person signs in once;
+- the advisor installs Claude Code with Claude's installer, and the person signs in once, or,
+  with a token, says it is signed in with no sign-in step;
 - the setup guide answers one real turn;
 - the settings are saved in Export & run;
 - a new agent on Haiku is made and installed to Claude Code;
@@ -423,3 +435,8 @@ Mac's own shell files and `~/.local/bin` did not change. It needs the network, C
 `make setup`, takes about 10 minutes, and makes a few small Claude calls. It stops before it starts
 on a Mac with Claude Code in `/opt/homebrew/bin` or `/usr/local/bin`: after PATH, `claude_bin()`
 looks there whatever HOME says, so the advisor would install nothing.
+
+Both checks read the token from `~/.config/ai-fact/test-claude-token`, or the file
+`AI_FACT_TEST_TOKEN_FILE` names, with its whitespace trimmed; README.md says how to make it. A
+wrong or expired token still passes `claude auth status`: Claude refuses it at the first real call,
+the setup guide's turn, and that FAIL says the token may be wrong or expired.

@@ -186,7 +186,8 @@ def test_setup_with_no_claude_still_sets_up_and_says_why_runs_will_not_work(
     assert r.returncode == 0, r.stderr
     assert r.stdout.startswith(
         "WARNING: Claude Code CLI 'claude' not found.\n"
-        "         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor\n"
-        "         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup\n"
+        "         On macOS and Linux the advisor in the page installs it: start ai-fact serve --open, then\n"
+        "         the advisor next to the Main Hall takes it from there.\n"
+        "         Elsewhere: https://code.claude.com/docs/en/setup\n"
     )
     assert (sandbox.data / "config.json").is_file()

@@ -2,7 +2,7 @@
 # ai-fact's install for macOS and Linux, from a clone or an unzipped download. It fetches uv only when it is missing,
 # and Node only when this machine's is missing, older than 22 or without npm; the page, the ai-fact command and its
 # data folder are set up on every run, so a re-run is safe. Then it opens the page, starting ai-fact unless one is
-# running, or stops when another app has the port; on macOS the advisor there installs Claude Code.
+# running, or stops when another app has the port; the advisor there installs Claude Code.
 set -euo pipefail
 
 echo "==> Checking for curl"
@@ -144,9 +144,5 @@ else # on a box without a browser, serve --open opens nothing
   echo "    ai-fact runs at $url: open it in your browser."
 fi
 echo "    Keep this window open while you use it: Ctrl+C here stops it."
-if [ "$os" = darwin ]; then
-  echo "    The advisor in the page finishes the setup: it installs Claude Code and asks you to sign in."
-else # the advisor installs Claude Code on macOS only
-  echo "    Install Claude Code by hand, as https://code.claude.com/docs/en/setup says, then sign in: claude auth login"
-fi
+echo "    The advisor in the page finishes the setup: it installs Claude Code and asks you to sign in."
 exec "$bin/ai-fact" serve --open

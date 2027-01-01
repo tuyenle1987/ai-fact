@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 // The whole first run of the fresh install tests/mac/fresh-install.sh made, in Chrome with a real Claude: the advisor
-// installs Claude Code, the person signs in, then the setup guide, the settings, a new agent installed to Claude Code,
-// a new factory whose step it runs, and one task through it to done. The file holds what the stand-in for macOS's
-// open was handed: first, the page the server opened.
+// installs Claude Code, the person signs in (or a Claude token did), then the setup guide, the settings, a new agent
+// installed to Claude Code, a new factory whose step it runs, and one task through it to done. The file holds what the
+// stand-in for macOS's open was handed: first, the page the server opened.
 const opened = (): string[] =>
   readFileSync(process.env.AI_FACT_FRESH_OPENED as string, "utf8")
     .split("\n")
@@ -15,6 +15,10 @@ const AGENT = "smoke tester",
   KEY = "DEMO-1",
   TOKEN = "FRESH-RUN-OK",
   MIN = 60_000;
+const BY_TOKEN = process.env.AI_FACT_FRESH_SIGNIN === "token"; // the script gave Claude Code a Claude token
+const BAD_TOKEN =
+  "the setup guide's answer is an error: the Claude token may be wrong or expired. " +
+  "Make a new one with claude setup-token and save it in ~/.config/ai-fact/test-claude-token (README.md)";
 
 interface Saved {
   agents: { id: string; name: string }[];
@@ -45,27 +49,36 @@ test("a fresh install's whole first run: the advisor, an agent, a factory and a 
   await test.step("the page install.sh opened: the map, and the advisor installs Claude Code", async () => {
     await page.goto(base);
     await expect(page.locator("#city-stage canvas")).toHaveCount(1);
-    await expect(top).toContainText("Checking your Mac…");
+    await expect(top).toContainText("Checking this computer…");
     await expect(top).toContainText("Claude Code is not installed. I'm installing it now with Claude's official installer.");
     await shot("installing");
     await expect(top).toContainText(/✓ Installed Claude Code \S+|✗ The installer failed/, { timeout: 6 * MIN });
     await expect(top).toContainText("✓ Installed Claude Code");
   });
 
-  await test.step("the sign-in: Claude's page opens in the person's browser, and they sign in there", async () => {
-    await expect(top).toContainText("I need you for one step"); // Claude Code opens the page: not always through open
-    await shot("sign-in");
-    console.log("ACTION: sign in to Claude in the browser page that just opened. The test waits up to 10 minutes.");
-    await expect(top).toContainText(/✓ Signed in|Sign-in did not finish/, { timeout: 11 * MIN });
-    await expect(top).toContainText("✓ Signed in");
-    await expect(top).toContainText("All set. Ask me anything, or start the setup guide.");
-  });
+  if (BY_TOKEN)
+    await test.step("the sign-in: the Claude token signed Claude Code in, so no one signs in", async () => {
+      await expect(top).toContainText("✓ Signed in to Claude");
+      await expect(top).toContainText("All set. Ask me anything, or start the setup guide.");
+      await expect(top).not.toContainText("I need you for one step");
+      await shot("all-set");
+    });
+  else
+    await test.step("the sign-in: Claude's page opens in the person's browser, and they sign in there", async () => {
+      await expect(top).toContainText("I need you for one step"); // Claude Code opens the page: not always through open
+      await shot("sign-in");
+      console.log("ACTION: sign in to Claude in the browser page that just opened. The test waits up to 10 minutes.");
+      await expect(top).toContainText(/✓ Signed in|Sign-in did not finish/, { timeout: 11 * MIN });
+      await expect(top).toContainText("✓ Signed in");
+      await expect(top).toContainText("All set. Ask me anything, or start the setup guide.");
+    });
 
   await test.step("the setup guide: one real turn of the advisor", async () => {
     await page.click("#adv-guide");
     const answer = page.locator("#chat-msgs > div").filter({ has: page.locator(".pill", { hasText: /^(advisor|error)$/ }) });
     await expect(answer).toHaveCount(1, { timeout: 4 * MIN });
-    await expect(answer.locator(".pill")).toHaveText("advisor");
+    // the first real Claude call, which is where a bad token is refused
+    await expect(answer.locator(".pill"), BY_TOKEN ? BAD_TOKEN : undefined).toHaveText("advisor");
     await expect(answer).toContainText(/Main Hall|Export|setting/i); // a real model: its guide starts with the settings
     await shot("setup-guide");
     await page.click("#chat-x");

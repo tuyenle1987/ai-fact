@@ -242,7 +242,7 @@ class Usage(Record):
 
 
 class AdvisorStatus(BaseModel):
-    macos: bool = Field(description="this is macOS, the one system the advisor installs Claude Code on")
+    canInstall: bool = Field(description="this is macOS or Linux, the systems the advisor installs Claude Code on")
     installed: bool = Field(description="`claude --version` ran")
     version: str | None = Field(description="the version it printed, e.g. 2.1.358; null when it did not run")
     loggedIn: bool = Field(description="the loggedIn field of `claude auth status --json`, and nothing else of it")

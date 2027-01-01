@@ -9,7 +9,7 @@ vi.mock("../src/city", () => ({ city3d: () => ({ resetView() {}, dispose() {} })
 
 const SHELL = readFileSync("index.html", "utf8").match(/<body>([\s\S]*)<script/)?.[1] ?? "";
 const READY: AdvisorStatus = {
-  macos: true,
+  canInstall: true,
   installed: true,
   version: "2.1.358",
   loggedIn: true,
@@ -66,7 +66,7 @@ describe("when the advisor opens by itself", () => {
     await advisorOnLoad();
     expect(shown()).toBe(true);
     await settle();
-    expect(lines()).toEqual(["Checking your Mac…", "✓ Claude Code 2.1.358", "✓ Signed in to Claude", ALL_SET]);
+    expect(lines()).toEqual(["Checking this computer…", "✓ Claude Code 2.1.358", "✓ Signed in to Claude", ALL_SET]);
     expect(calls).toEqual(["GET /api/advisor"]);
     expect(localStorage.getItem(SEEN_KEY)).toBe("all-set");
   });
@@ -135,7 +135,7 @@ describe("the steps", () => {
     openAdvisor();
     await settle();
     expect(lines()).toEqual([
-      "Checking your Mac…",
+      "Checking this computer…",
       "Claude Code is not installed. I'm installing it now with Claude's official installer. This takes about a minute.",
       "✓ Installed Claude Code 2.1.358",
       "I need you for one step: sign in to your Claude account. I'm opening Claude's sign-in page in your browser.",
@@ -164,7 +164,7 @@ describe("the steps", () => {
     const calls = serve([installing, installing, READY]);
     openAdvisor();
     await settle();
-    expect(lines()).toEqual(["Checking your Mac…", "Claude Code is installing…"]);
+    expect(lines()).toEqual(["Checking this computer…", "Claude Code is installing…"]);
     await poll();
     expect(lines()).toHaveLength(2);
     await poll();
@@ -204,7 +204,7 @@ describe("the steps", () => {
     click("adv-retry");
     await settle();
     expect(calls.filter((c) => c === "GET /api/advisor")).toHaveLength(2); // the steps run again from the top
-    expect(lines()[0]).toBe("Checking your Mac…");
+    expect(lines()[0]).toBe("Checking this computer…");
   });
 
   it("a sign-in that ends without signing in shows Try again and claude auth login", async () => {
@@ -226,13 +226,13 @@ describe("the steps", () => {
     expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
   });
 
-  it("off macOS it says where to get Claude Code, and stops", async () => {
-    const calls = serve([{ ...MISSING, macos: false }]);
+  it("off macOS and Linux it says where to get Claude Code, and stops", async () => {
+    const calls = serve([{ ...MISSING, canInstall: false }]);
     openAdvisor();
     await settle();
     expect(lines()).toEqual([
-      "Checking your Mac…",
-      `I can install Claude Code only on macOS for now. Here, install it as ${SETUP_URL} says, then open me again.`,
+      "Checking this computer…",
+      `I can install Claude Code only on macOS and Linux. Here, install it as ${SETUP_URL} says, then open me again.`,
     ]);
     expect(calls).toEqual(["GET /api/advisor"]);
   });
@@ -251,7 +251,7 @@ describe("the steps", () => {
     serve([]);
     openAdvisor();
     await settle();
-    expect(lines()).toEqual(["Checking your Mac…", "needs the local server (ai-fact serve)"]);
+    expect(lines()).toEqual(["Checking this computer…", "needs the local server (ai-fact serve)"]);
   });
 });
 
