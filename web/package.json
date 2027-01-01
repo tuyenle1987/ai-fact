@@ -24,7 +24,7 @@
     "@types/node": "24.19.5",
     "@types/three": "0.128.0",
     "eslint": "10.17.0",
-    "globals": "17.15.0",
+    "globals": "17.15.1",
     "jsdom": "31.3.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
