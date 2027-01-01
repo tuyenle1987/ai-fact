@@ -88,6 +88,22 @@ def test_reason_and_usage_argv(bin_: str) -> None:
     ]
 
 
+def test_the_advisor_has_no_tools_and_reads_its_context_file_as_it_is_now_on_every_turn(
+    bin_: str, tmp_path: Path
+) -> None:
+    context = tmp_path / "advisor-context.md"
+    flags = [bin_, "-p", "--restricted", "--strict-mcp-config", "--tools", ""]
+    flags += ["--append-system-prompt-file", str(context), "--system-prompt-snapshot", "off"]
+    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=True) == [
+        *flags,
+        *["--session-id", "s1", "hi"],
+    ]
+    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=False) == [
+        *flags,
+        *["--resume", "s1", "hi"],
+    ]
+
+
 def test_every_call_runs_in_the_data_dir_with_ai_fact_first_on_path(sandbox: Sandbox) -> None:
     assert not sandbox.data.exists()
     claude.agent_turn(prompt="hi", model="opus", effort="medium", tools=[], session_id="s", create=True)

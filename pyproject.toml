@@ -46,6 +46,11 @@ artifacts = ["src/ai_fact/static/**"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/ai_fact"]
 
+# the advisor reads these on every turn (paths.own_docs), and an installed copy has no source tree to read them from
+[tool.hatch.build.targets.wheel.force-include]
+"README.md" = "ai_fact/docs/README.md"
+"docs/ARCHITECTURE.md" = "ai_fact/docs/ARCHITECTURE.md"
+
 [tool.hatch.build.targets.sdist]
 # install.sh too: tests/integration/test_install_script.py runs it
 include = ["src/ai_fact", "tests", "docs", "README.md", "LICENSE", "install.sh"]

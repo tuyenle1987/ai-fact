@@ -51,6 +51,7 @@ runs/<slug>.json          a run-spec, written at install
 runs/<slug>__<KEY>.state.json   where a stopped workflow picks up again
 runs/agent-sessions.json  each agent's claude session id
 runs/advisor-session.json the advisor's claude session id
+runs/advisor-context.md   what the advisor appends to its system prompt: advisor.md, the README, these notes
 runs/progress.jsonl       step-by-step progress the 3D factory shows
 runs/locks/               one lock per agent: an agent does one step at a time
 logs/<slug>[__<KEY>].log  a run's log; logs/<slug>-<stamp>.md its report
@@ -295,10 +296,17 @@ minutes.
 output discarded (it prints a one-time sign-in link), one at a time, stopped after 10 minutes, and
 answers at once; the page polls the status. `POST /api/advisor/chat` is one turn in the advisor's
 own session (`runs/advisor-session.json`, saved only after a turn that answered): `claude -p
---restricted --strict-mcp-config --tools "" --append-system-prompt <advisor.md>`, with a snapshot
-of the setup (counts and names; never a target, note, setting value, login or path) before the
-question. A blank question or one over 4,000 characters is a 400 that writes nothing; a second
-turn while one runs is a 409.
+--restricted --strict-mcp-config --tools "" --append-system-prompt-file <runs/advisor-context.md>
+--system-prompt-snapshot off`, with a snapshot of the setup (counts and names; never a target,
+note, setting value, login or path) before the question. A blank question or one over 4,000
+characters is a 400 that writes nothing; a second turn while one runs is a 409.
+
+On every turn the advisor reads `runs/advisor-context.md`: advisor.md, then the README, then these
+notes, each under a heading, so it can answer how anything in ai-fact works. The wheel carries both
+docs in `ai_fact/docs/`, and a doc an install lacks is left out. The system-prompt snapshot is off
+because by default Claude Code records a conversation's system prompt on its first request and
+sends that record on every resume until the conversation is compacted: a resumed chat would miss a
+changed doc.
 
 ## The page
 

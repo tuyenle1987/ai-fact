@@ -135,6 +135,11 @@ target or note, a setting's value, a login, a path or a file's contents. Start t
 walks you through it one step at a time. The session id is kept in `runs/advisor-session.json`
 and the chat in `logs/advisor.jsonl`, in the data dir.
 
+On every turn it also reads this README and the architecture notes (`docs/ARCHITECTURE.md`), so
+it can answer how anything in ai-fact works. It runs with Claude Code's system-prompt snapshot off:
+with it on, a resumed chat is sent the docs as its first turn saw them (until the chat is compacted),
+not as they are now.
+
 ## How it runs
 
 | You build… | It generates… | Lives at |

@@ -405,7 +405,7 @@ def test_nothing_the_sign_in_prints_reaches_a_response_a_file_or_the_terminal(
 
 
 def chat_calls(sandbox: Sandbox) -> list[list[str]]:
-    return [c["argv"] for c in sandbox.claude_calls() if "--append-system-prompt" in c["argv"]]
+    return [c["argv"] for c in sandbox.claude_calls() if "--append-system-prompt-file" in c["argv"]]
 
 
 def test_the_first_turn_makes_the_advisors_session_and_the_next_resumes_it(api: TestClient, sandbox: Sandbox) -> None:
@@ -413,11 +413,11 @@ def test_the_first_turn_makes_the_advisors_session_and_the_next_resumes_it(api: 
     second = api.post("/api/advisor/chat", json={"q": "done, what next?"}).json()
     one, two = chat_calls(sandbox)
     sid = json.loads(paths.advisor_session_file().read_text())["id"]
-    guide = paths.advisor_guide().read_text()
-    assert one[:-3] == ["-p", "--restricted", "--strict-mcp-config", "--tools", "", "--append-system-prompt", guide]
+    context = ["--append-system-prompt-file", str(paths.advisor_context()), "--system-prompt-snapshot", "off"]
+    assert one[:-3] == ["-p", "--restricted", "--strict-mcp-config", "--tools", "", *context]
     assert one[-3:-1] == ["--session-id", sid]
     assert two[-3:-1] == ["--resume", sid]
-    assert two[:-3] == one[:-3], "the same flags and guide on every turn"
+    assert two[:-3] == one[:-3], "the same flags and context file on every turn"
     assert "--model" not in one + two, "the account's default model answers"
     assert one[-1].startswith("Current setup, read by ai-fact just now:\n")
     assert one[-1].endswith(f"\n\nThe person says:\n{GUIDE_Q}")
@@ -671,6 +671,69 @@ def test_a_name_too_long_for_a_file_name_is_not_installed_and_the_chat_still_ans
     save_config(saved)
     assert line in asked(api, sandbox)
     assert line in asked(api, sandbox), "and on every turn after"
+
+
+# ---------- what the advisor knows about ai-fact ----------
+
+ROOT = Path(__file__).resolve().parents[2]
+HEADINGS = [
+    "# Your guide (advisor.md)",
+    "# ai-fact's README (README.md)",
+    "# ai-fact's architecture notes (docs/ARCHITECTURE.md)",
+]
+
+
+@pytest.fixture
+def docs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Copies of the guide, the README and the architecture notes, read by the advisor instead: a test may change or
+    delete one."""
+    copies = [tmp_path / "docs" / name for name in ("advisor.md", "README.md", "ARCHITECTURE.md")]
+    copies[0].parent.mkdir()
+    for copy, doc in zip(copies, [paths.advisor_guide(), *paths.own_docs()], strict=True):
+        copy.write_text(doc.read_text())
+    monkeypatch.setattr(paths, "advisor_guide", lambda: copies[0])
+    monkeypatch.setattr(paths, "own_docs", lambda: copies[1:])
+    return copies
+
+
+def test_the_advisor_reads_its_guide_then_the_readme_then_the_architecture_notes(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "how does a task run?"}).json()
+    [argv] = chat_calls(sandbox)
+    f = Path(argv[argv.index("--append-system-prompt-file") + 1])
+    guide, readme, notes = (ROOT / d for d in ("src/ai_fact/advisor.md", "README.md", "docs/ARCHITECTURE.md"))
+    assert (f, f.read_text()) == (
+        paths.advisor_context(),
+        f"{HEADINGS[0]}\n\n{guide.read_text().strip()}\n\n"
+        f"{HEADINGS[1]}\n\n{readme.read_text().strip()}\n\n"
+        f"{HEADINGS[2]}\n\n{notes.read_text().strip()}\n",
+    )
+
+
+def test_the_context_file_is_rewritten_only_when_its_text_changed(api: TestClient, docs: list[Path]) -> None:
+    def ask() -> tuple[int, int]:
+        assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
+        st = paths.advisor_context().stat()
+        return st.st_ino, st.st_mtime_ns
+
+    first = ask()
+    assert ask() == first, "nothing changed: the file was left as it was"
+    docs[2].write_text("# Architecture\n\nA part added since.\n")
+    assert ask() != first
+    assert paths.advisor_context().read_text().endswith(f"{HEADINGS[2]}\n\n# Architecture\n\nA part added since.\n")
+    assert [p.name for p in paths.runs_dir().iterdir() if p.name.startswith(".")] == [], "no temporary file is left"
+
+
+@pytest.mark.parametrize("gone", [0, 1, 2], ids=["guide", "readme", "architecture"])
+def test_a_doc_this_install_lacks_is_left_out_and_the_advisor_still_answers(
+    api: TestClient, docs: list[Path], gone: int
+) -> None:
+    texts = [d.read_text().strip() for d in docs]
+    docs[gone].unlink()
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
+    kept = [f"{h}\n\n{t}\n" for i, (h, t) in enumerate(zip(HEADINGS, texts, strict=True)) if i != gone]
+    assert paths.advisor_context().read_text() == "\n".join(kept)
 
 
 # ---------- the sandbox ----------

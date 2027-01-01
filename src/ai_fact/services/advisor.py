@@ -192,15 +192,15 @@ def chat(q: Any) -> dict[str, Any]:
 
 def _turn(q: str) -> dict[str, Any]:
     """The session is saved only once a turn it began answers, so a failed first turn leaves no id behind."""
-    prompt, guide = f"{snapshot()}\n\nThe person says:\n{q}", paths.advisor_guide().read_text()
+    prompt, context = f"{snapshot()}\n\nThe person says:\n{q}", context_file()
     sid = _session()
     create = sid is None
     sid = sid or str(uuid.uuid4())
     try:
-        rc, out = claude.advisor_turn(prompt=prompt, guide=guide, session_id=sid, create=create)
+        rc, out = claude.advisor_turn(prompt=prompt, context=context, session_id=sid, create=create)
         if rc != 0 and not create:  # its session may be gone (deleted, or made elsewhere): begin a new one
             sid, create = str(uuid.uuid4()), True
-            rc, out = claude.advisor_turn(prompt=prompt, guide=guide, session_id=sid, create=create)
+            rc, out = claude.advisor_turn(prompt=prompt, context=context, session_id=sid, create=create)
     except FileNotFoundError:
         return {"error": NOT_INSTALLED}
     except subprocess.TimeoutExpired:
@@ -228,6 +228,34 @@ def _save_session(sid: str) -> None:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps({"id": sid}))
     os.replace(tmp, f)  # a reader sees the old id or the new one, never half
+
+
+# ---------- what the advisor knows about ai-fact ----------
+
+
+def context_file() -> Path:
+    """What the advisor appends to its system prompt, as one file in the data dir: its guide, then ai-fact's README,
+    then the architecture notes, each under a heading. Rewritten only when that text changed. A doc this install
+    lacks is left out, so the advisor answers with what it has."""
+    readme, architecture = paths.own_docs()
+    parts = []
+    for heading, doc in (
+        ("Your guide (advisor.md)", paths.advisor_guide()),
+        ("ai-fact's README (README.md)", readme),
+        ("ai-fact's architecture notes (docs/ARCHITECTURE.md)", architecture),
+    ):
+        try:
+            body = doc.read_text().strip()
+        except OSError:
+            continue
+        parts.append(f"# {heading}\n\n{body}\n")
+    text, f = "\n".join(parts), paths.advisor_context()
+    if not f.exists() or f.read_text() != text:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.{os.getpid()}.{threading.get_ident()}")  # per writer, as claude.env()'s shim
+        tmp.write_text(text)
+        os.replace(tmp, f)  # a reader sees the old file or the new one, never half
+    return f
 
 
 # ---------- what the advisor is told about this setup ----------

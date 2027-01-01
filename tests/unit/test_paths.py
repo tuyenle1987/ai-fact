@@ -1,6 +1,7 @@
 """paths.py: every location comes from AI_FACT_HOME / HOME when asked, and nothing points into the code folder."""
 
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,42 @@ def test_package_files_are_read_from_the_package() -> None:
     assert paths.seed_file().exists()
     assert paths.static_dir() == paths.PACKAGE / "static"
     assert paths.index_html().name == "index.html"
+
+
+def test_own_docs_are_an_installed_copys_first_else_the_source_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "src" / "ai_fact"
+    shipped = [package / "docs" / "README.md", package / "docs" / "ARCHITECTURE.md"]
+    tree = [tmp_path / "README.md", tmp_path / "docs" / "ARCHITECTURE.md"]
+    for f in shipped + tree:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    monkeypatch.setattr(paths, "PACKAGE", package)
+    assert paths.own_docs() == shipped, "the copies an installed wheel has, first"
+    shipped[1].unlink()
+    assert paths.own_docs() == [shipped[0], tree[1]], "each doc on its own"
+    shipped[0].unlink()
+    assert paths.own_docs() == tree, "as an editable install has them"
+
+
+def test_the_wheel_ships_the_docs_where_own_docs_looks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pyproject.toml's force-include and own_docs name the same files, so neither can move without the other."""
+    root = Path(__file__).resolve().parents[2]
+    wheel = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"]["wheel"]
+    shipped = wheel["force-include"]
+    assert wheel["packages"] == ["src/ai_fact"], "the wheel's ai_fact/ is the source tree's src/ai_fact/"
+    found = paths.own_docs()  # this run's own: the source tree's in an editable install, else the wheel's copies
+    assert found in ([root / s for s in shipped], [paths.PACKAGE.parent / t for t in shipped.values()])
+    assert all(f.exists() for f in found)
+    monkeypatch.setattr(paths, "PACKAGE", tmp_path / "src" / "ai_fact")
+    assert paths.own_docs() == [tmp_path / s for s in shipped], "a source tree's"
+    site = tmp_path / "site-packages"
+    for t in shipped.values():
+        (site / t).parent.mkdir(parents=True, exist_ok=True)
+        (site / t).write_text("")
+    monkeypatch.setattr(paths, "PACKAGE", site / "ai_fact")
+    assert paths.own_docs() == [site / t for t in shipped.values()], "an installed copy's"
 
 
 def test_ai_fact_command_is_the_installed_executable() -> None:

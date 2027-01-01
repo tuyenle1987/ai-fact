@@ -143,14 +143,16 @@ def usage_argv() -> list[str]:
     ]
 
 
-def advisor_argv(*, prompt: str, guide: str, session_id: str, create: bool) -> list[str]:
+def advisor_argv(*, prompt: str, context: Path, session_id: str, create: bool) -> list[str]:
     """The setup advisor's turn in its one session, made with --session-id the first time, else --resume'd. No tools
-    and no MCP: it tells the person where to click. Its guide goes on every turn. No --model: the account's default
-    answers, since a new account's plan may not include a model named here."""
+    and no MCP: it tells the person where to click. Its context file goes on every turn, and with the snapshot off
+    a resumed turn reads it as it is now. No --model: the account's default answers, since a new account's plan may
+    not include a model named here."""
     return [
         paths.claude_bin(),
         *["-p", "--restricted", "--strict-mcp-config", "--tools", ""],
-        *["--append-system-prompt", guide, "--session-id" if create else "--resume", session_id, prompt],
+        *["--append-system-prompt-file", str(context), "--system-prompt-snapshot", "off"],
+        *["--session-id" if create else "--resume", session_id, prompt],
     ]
 
 
@@ -295,7 +297,7 @@ def start_login() -> subprocess.Popen[bytes]:
     )
 
 
-def advisor_turn(*, prompt: str, guide: str, session_id: str, create: bool, timeout: float = 180) -> tuple[int, str]:
+def advisor_turn(*, prompt: str, context: Path, session_id: str, create: bool, timeout: float = 180) -> tuple[int, str]:
     """The return code and the reply, or on a failure what claude said about it."""
-    r = _run(advisor_argv(prompt=prompt, guide=guide, session_id=session_id, create=create), timeout)
+    r = _run(advisor_argv(prompt=prompt, context=context, session_id=session_id, create=create), timeout)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()

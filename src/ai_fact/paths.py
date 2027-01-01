@@ -65,6 +65,11 @@ def advisor_session_file() -> Path:
     return runs_dir() / "advisor-session.json"
 
 
+def advisor_context() -> Path:
+    """What the advisor's claude appends to its system prompt on every turn: its guide and ai-fact's own docs."""
+    return runs_dir() / "advisor-context.md"
+
+
 def locks_dir() -> Path:
     return runs_dir() / "locks"
 
@@ -187,6 +192,16 @@ def seed_file() -> Path:
 def advisor_guide() -> Path:
     """What the advisor is told to do, appended to its system prompt on every turn."""
     return PACKAGE / "advisor.md"
+
+
+def own_docs() -> list[Path]:
+    """ai-fact's README and architecture notes, which the advisor reads: the copies the wheel ships in ai_fact/docs/
+    (pyproject.toml's force-include), else the source tree's, which an editable install reads."""
+    found = []
+    for doc in ("README.md", "docs/ARCHITECTURE.md"):
+        shipped = PACKAGE / "docs" / Path(doc).name
+        found.append(shipped if shipped.exists() else PACKAGE.parents[1] / doc)
+    return found
 
 
 def static_dir() -> Path:
