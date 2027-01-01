@@ -77,6 +77,13 @@ ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the p
 (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). `make check-linux` runs the same checks in a
 Linux container, and needs Docker.
 
+`make check-install-mac` runs install.sh on this Mac the way a new user would, then drives the
+whole first run in Google Chrome with a real Claude. The advisor installs Claude Code, you sign in
+once, and then the test saves the settings, makes an agent and a factory, and runs one task to
+done. It needs the network, Chrome and `make setup`, takes about 10 minutes, and makes a few small
+Claude calls on your account. It stops at once on a Mac with Claude Code in `/opt/homebrew/bin` or
+`/usr/local/bin`, since a new user's ai-fact would use that one and install nothing.
+
 ## Advisor
 
 The advisor is the person standing next to the Main Hall in the city (🧭 Advisor). With the page

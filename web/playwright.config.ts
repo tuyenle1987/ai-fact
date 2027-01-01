@@ -30,6 +30,7 @@ for (const k of ["AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", ...fakes, "PO
 
 export default defineConfig({
   testDir: "e2e",
+  outputDir: "test-results/e2e", // each run empties it: not test-results, which holds the fresh-install check's too
   workers: 1, // one server and one sandbox
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? "github" : "list",

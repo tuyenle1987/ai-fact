@@ -35,6 +35,7 @@ tests/
   fakes/fake_claude.py  the fake `claude` every test uses
   unit/  integration/
   linux/            the Linux container for `make check-linux`, and the fresh-box install check
+  mac/              the fresh-install check on this Mac, `make check-install-mac`
 .github/            CI (workflows/ci.yml) and Dependabot
 Makefile            the CI gates, for running them before a push
 install.sh          the macOS and Linux install: uv and Node when missing, the page, the command, then the server
@@ -390,3 +391,25 @@ streams the copy's files, as an unzipped download holds them, into a stock ubunt
 and runs `install.sh` there as its user, from the stop for the missing curl to the running server,
 which it then checks from inside the container. It needs Docker and the network, and takes a few
 minutes.
+
+`make check-install-mac` (not in `make check` or CI) runs `tests/mac/fresh-install.sh`. It copies
+the files an unzipped download holds into a throwaway HOME and runs `install.sh` there with none of
+the shell's PATH or variables, so uv, Python and Node come down for real. A stand-in for macOS's
+`open` notes the page the server opens, and passes Claude's sign-in page on to the real `open`.
+A stand-in for the keychain tool `security` says there is no keychain, so Claude Code keeps the
+sign-in in a file in the throwaway HOME, which is deleted with it. Then
+`web/fresh/first-run.spec.ts`, with its own config `web/playwright.fresh.config.ts`, drives that
+page in Google Chrome with a new profile:
+- the advisor installs Claude Code with Claude's installer, and the person signs in once;
+- the setup guide answers one real turn;
+- the settings are saved in Export & run;
+- a new agent on Haiku is made and installed to Claude Code;
+- a new factory gets one step, run by that agent;
+- a task runs through it to done.
+
+A Claude call that fails still ends a run done, with its error as the step's reply, so the check
+also reads the run's log, board and history for the agent's real answer. Last, it checks that this
+Mac's own shell files and `~/.local/bin` did not change. It needs the network, Chrome and
+`make setup`, takes about 10 minutes, and makes a few small Claude calls. It stops before it starts
+on a Mac with Claude Code in `/opt/homebrew/bin` or `/usr/local/bin`: after PATH, `claude_bin()`
+looks there whatever HOME says, so the advisor would install nothing.

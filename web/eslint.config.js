@@ -14,5 +14,5 @@ export default defineConfig(
     },
   },
   { files: ["**/*.js"], extends: [tseslint.configs.disableTypeChecked] },
-  { files: ["e2e/**", "*.config.{js,ts}"], languageOptions: { globals: globals.node } },
+  { files: ["e2e/**", "fresh/**", "*.config.{js,ts}"], languageOptions: { globals: globals.node } },
 );

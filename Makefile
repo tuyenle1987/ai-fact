@@ -2,7 +2,7 @@
 # pytest on the lowest dependency versions pyproject.toml allows. `make check-linux` runs the same checks
 # in a Linux container, and needs Docker. `make check-install-linux` runs install.sh on a fresh Linux box
 # in a container: it needs Docker and the network.
-.PHONY: setup lint typecheck test build e2e check check-linux check-install-linux format
+.PHONY: setup lint typecheck test build e2e check check-linux check-install-linux check-install-mac format
 
 setup:
 	uv sync --locked
@@ -40,6 +40,10 @@ check-linux:
 # a few minutes: a stock ubuntu:24.04, from the missing curl to the running server (tests/linux/fresh-install.sh)
 check-install-linux:
 	bash tests/linux/fresh-install.sh
+
+# install.sh on this Mac as a new user runs it, then the whole first run in Chrome with a real Claude and one sign-in
+check-install-mac:
+	bash tests/mac/fresh-install.sh
 
 format:
 	uv run ruff format
