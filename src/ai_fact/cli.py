@@ -8,8 +8,7 @@ untouched and the module parses them as it always did.
 import importlib.util
 import json
 import shutil
-import threading
-import webbrowser
+import sys
 from enum import StrEnum
 from typing import Annotated, Any
 
@@ -120,7 +119,8 @@ def setup(
     """Make the data dir and seed config.json from the starter examples. Safe to re-run."""
     if not shutil.which(paths.claude_bin()):
         print("WARNING: Claude Code CLI 'claude' not found.")
-        print("         The UI still works, but playbooks/workflows can't actually run until it's installed.")
+        print("         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor")
+        print("         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup")
     for d in (paths.skills_dir(), paths.agents_dir(), paths.runs_dir(), paths.logs_dir()):
         d.mkdir(parents=True, exist_ok=True)
     cfg = paths.config_file()
@@ -150,6 +150,8 @@ def serve(
     """Start the local server (127.0.0.1 only) and serve the page."""
     from ai_fact.api import app as server  # FastAPI loads for serve only: the commands agents call stay quick
 
-    if open_page:
-        threading.Timer(1, webbrowser.open, args=(f"http://localhost:{port}",)).start()
-    server.serve(port)
+    try:
+        server.serve(port, open_page=open_page)
+    except server.PortInUse as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise typer.Exit(1) from None

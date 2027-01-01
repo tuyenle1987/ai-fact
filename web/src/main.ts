@@ -3,6 +3,7 @@ import "./styles.css";
 import { getJSON } from "./api";
 import { hudReview, pollMana } from "./hud";
 import { dockResume } from "./logs";
+import { advisorOnLoad } from "./popups/advisor";
 import { paintCity } from "./screens/city";
 import { paintFactory } from "./screens/factory";
 import { SEED, app, norm, replaceState, state } from "./state";
@@ -56,6 +57,7 @@ async function boot(): Promise<void> {
   }); // every agent is generic (all playbooks)
   paint();
   if (app.server) void dockResume(); // a discovery still going (or finished, not closed) shows again after a reload
+  void advisorOnLoad(); // opens by itself until Claude Code is installed and signed in, and it has said All set
   if (app.server) {
     void pollMana();
     setInterval(() => {

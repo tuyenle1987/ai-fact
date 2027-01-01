@@ -11,6 +11,7 @@ src/ai_fact/
   __main__.py       `python -m ai_fact`, the same command
   paths.py          the only module that knows where files live
   claude.py         the only module that builds and runs `claude` commands
+  advisor.md        the setup guide the advisor's chat gets on every turn
   api/              the local server (FastAPI): app.py (create_app, serve), schemas.py, routes/<area>.py
   services/         what each API request does, as plain functions the routes call
   runner.py         runs one watcher or workflow (what launchd calls)
@@ -35,6 +36,7 @@ tests/
   unit/  integration/
 .github/            CI (workflows/ci.yml) and Dependabot
 Makefile            the CI gates, for running them before a push
+install.sh          the macOS install: uv and Node when missing, the page, the command, then the server
 ```
 
 ## The data dir
@@ -46,10 +48,12 @@ config.json               the page's saved state
 runs/<slug>.json          a run-spec, written at install
 runs/<slug>__<KEY>.state.json   where a stopped workflow picks up again
 runs/agent-sessions.json  each agent's claude session id
+runs/advisor-session.json the advisor's claude session id
 runs/progress.jsonl       step-by-step progress the 3D factory shows
 runs/locks/               one lock per agent: an agent does one step at a time
 logs/<slug>[__<KEY>].log  a run's log; logs/<slug>-<stamp>.md its report
 logs/<slug>[__<KEY>].board.jsonl  a task's board: one post per line, kept like the log
+logs/advisor.jsonl        the advisor's chat: one message per line
 playbooks/                what discovery found, drafts, proposals, the archive
 index.db                  agent memory, the system index and finished tasks' numbers ($AI_FACT_DB overrides it)
 runs.jsonl                one line per finished watcher or workflow run
@@ -138,6 +142,27 @@ to 127.0.0.1, reads every GET as same-origin, and only its Host gives it away. A
 browser marks as another origin's (an Origin that is not this page's, or `Sec-Fetch-Site` other
 than `same-origin` or `none`) is refused too, a GET included, since `/api/ask` writes on a GET.
 
+`serve()` takes the port only when nothing answers a connect on 127.0.0.1 or ::1 there. A bind
+alone misses some apps: on macOS it succeeds beside one on 0.0.0.0 or :: (the socket sets
+SO_REUSEADDR) and never meets one on ::1, and localhost is ::1 first, so the browser would reach
+that app. Otherwise `ai-fact serve` starts nothing and exits 1, saying the port is in use.
+`--open` opens the page only once the server listens. `install.sh` asks the same two addresses
+before it starts one.
+
+The advisor (`services/advisor.py`, `routes/advisor.py`) is the one part that installs and signs in.
+`GET /api/advisor` runs `claude --version` and `claude auth status --json`, of which it reads only
+`loggedIn` (the rest names the account), and says whether an install or a sign-in is running.
+`POST /api/advisor/install` runs Claude Code's official installer, a constant command, on macOS
+only, one at a time (409), in its own process group, stopped after 5 minutes.
+`POST /api/advisor/login` starts `claude auth login` in the background with stdin closed and its
+output discarded (it prints a one-time sign-in link), one at a time, stopped after 10 minutes, and
+answers at once; the page polls the status. `POST /api/advisor/chat` is one turn in the advisor's
+own session (`runs/advisor-session.json`, saved only after a turn that answered): `claude -p
+--restricted --strict-mcp-config --tools "" --append-system-prompt <advisor.md>`, with a snapshot
+of the setup (counts and names; never a target, note, setting value, login or path) before the
+question. A blank question or one over 4,000 characters is a 400 that writes nothing; a second
+turn while one runs is a 409.
+
 ## The connectors
 
 `ai-fact connector <name> ...` runs its tool only when its check shows the command is a read,
@@ -176,7 +201,10 @@ from `src/ai_fact/examples/seed.json`, the one copy. The page saves its state in
 `config.json` when it is served. `trackerBase` in that state, set in Export & run, is where a
 task's ticket key links; empty, or anything but an http(s) URL, means no link. `timeZone`, also set
 in Export & run, is the zone the generated prompts give times in ("Times in <zone>."); empty leaves
-that sentence out. To work on it, run
+that sentence out. The advisor's pop-up (`popups/advisor.ts`) runs the same steps whether it
+opened by itself or from a click on its figure in the city: it opens by itself on load while
+Claude Code is missing or signed out, or until it has said All set once (`ai-fact-advisor` in
+localStorage), and never without the server. To work on it, run
 `npm run dev` in `web/` (a watching build) next to `uv run ai-fact serve`. There is no Vite dev
 server on purpose: its page would POST from another origin, and the server refuses those.
 
@@ -227,15 +255,23 @@ word is skipped.
 `uv run pytest` runs `tests/unit` and `tests/integration`; every check of the old
 test_playbooks.py and the github connector's `--selfcheck` is ported there. Every test runs
 with a tmp HOME and a tmp `AI_FACT_HOME`, the fake claude on `AI_FACT_CLAUDE`, and fake
-`launchctl` and browser on PATH; a guard fails the run if the real `~/.claude/skills`,
-`~/.claude/agents` or `~/Library/LaunchAgents` change. No test calls the network or the real
-claude. The fake's modes (`FAKE_CLAUDE_MODE=echo|fail`, the default answers) are documented at
-the top of `tests/fakes/fake_claude.py`.
+`launchctl`, browser and curl on PATH; a guard fails the run if the real `~/.claude/skills`,
+`~/.claude/agents` or `~/Library/LaunchAgents` change, and another fails a test before Python
+starts a `claude` outside its own tmp folder. That guard sees only what Python starts itself, so
+a `claude` and a `curl` that refuse to run come on PATH right after the fakes: a shell that
+misses a fake stops there, and the test fails. No test calls the network or the real claude. `tests/integration/test_install_script.py` runs `install.sh` with bash in a tmp HOME,
+against fakes of every outside tool it calls: uname, curl, uv, node, npm, ai-fact and open, and
+claude and brew, whose fakes refuse to run. The rest (tar, shasum, grep, mkdir and the like) are
+the system's own, tar and shasum behind fakes that log the call, so on Linux it needs `shasum`,
+which comes with the full perl package. The fake claude's modes (`FAKE_CLAUDE_MODE=echo|fail`,
+the default answers, its version, sign-in status and sign-in) are documented at the top of
+`tests/fakes/fake_claude.py`.
 
 In `web/`, `npm test` runs Vitest (the generators, the saved state and its old keys, the
-pop-ups and the factory's ask panel in jsdom) and `npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`,
-in its own sandbox (tmp HOME and data dir, the fake claude, a fake launchctl). Locally it uses
-the installed Google Chrome; CI installs Playwright's chromium.
+pop-ups, the advisor's steps and chat, a click on the advisor in the city, and the factory's ask
+panel in jsdom) and `npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`,
+in its own sandbox (tmp HOME and data dir, the fake claude, a fake launchctl and a curl that
+downloads nothing). Locally it uses the installed Google Chrome; CI installs Playwright's chromium.
 
 Gates: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy src`,
 `uv run pytest --cov=ai_fact` (fails under `fail_under` in pyproject.toml), and in `web/`

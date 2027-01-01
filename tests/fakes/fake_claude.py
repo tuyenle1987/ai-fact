@@ -12,6 +12,13 @@ FAKE_SLEEP         seconds a reply takes (default 6, so the page shows workers m
 FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH
 FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd), such as
                    sessions/<id>.jsonl: one line per turn a call saved to that session
+FAKE_CLAUDE_VERSION   what `claude --version` prints (default "2.1.0 (Claude Code)")
+FAKE_CLAUDE_AUTH      what `claude auth status --json` prints (default {"loggedIn": true}), and
+FAKE_CLAUDE_AUTH_EXIT its exit code (default 0); FAKE_CLAUDE_AUTH_SLEEP seconds it takes (default 0).
+                      Once a `claude auth login` has signed in, it prints {"loggedIn": true} instead.
+FAKE_CLAUDE_LOGIN     `claude auth login`: it writes its pid to login.pid in the state folder and prints a sign-in
+                      link, as the real one does, then waits this many seconds for the browser (default 30), signs
+                      in and exits 0; "fail" exits 1 at once
 """
 
 import json
@@ -24,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 PLAYBOOK_WORKER = "You are an AI agent doing real work"
+SIGN_IN_LINK = "https://claude.ai/oauth/authorize?code=FAKE-SIGN-IN-LINK"  # a one-time link: tests check none leaks
 SKILL_MD = "```\n---\nname: whatever\ndescription: Use when shipping a fix\n---\n## Steps\n1. Airflow\n```"
 PLAN = "1. trigger the Airflow DAG"
 USAGE_TEXT = (
@@ -106,6 +114,25 @@ def answer(schema: dict[str, Any], prompt: str) -> dict[str, Any]:
     return {}
 
 
+def state_dir() -> Path:
+    return Path(os.environ.get("FAKE_CLAUDE_STATE") or Path.cwd() / ".fake-claude")
+
+
+def sign_in() -> int:
+    """`claude auth login`: the real one opens the browser and waits for its callback. This one waits, then signs in."""
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "login.pid").write_text(str(os.getpid()))
+    print(f"Opening browser to sign in…\n{SIGN_IN_LINK}", flush=True)
+    print(SIGN_IN_LINK, file=sys.stderr, flush=True)
+    wait = os.environ.get("FAKE_CLAUDE_LOGIN", "30")
+    if wait == "fail":
+        return 1
+    time.sleep(float(wait))
+    (d / "signed-in").write_text("")
+    return 0
+
+
 def emit(event: dict[str, Any]) -> None:
     print(json.dumps(event), flush=True)
 
@@ -135,6 +162,18 @@ def main() -> int:
     if mode == "fail":
         print("error: session gone", file=sys.stderr)
         return 1
+    if argv == ["--version"]:
+        print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.0 (Claude Code)"))
+        return 0
+    if argv[:2] == ["auth", "status"]:
+        time.sleep(float(os.environ.get("FAKE_CLAUDE_AUTH_SLEEP", "0")))
+        if (state_dir() / "signed-in").exists():
+            print('{"loggedIn": true}')
+            return 0
+        print(os.environ.get("FAKE_CLAUDE_AUTH", '{"loggedIn": true}'))
+        return int(os.environ.get("FAKE_CLAUDE_AUTH_EXIT", "0"))
+    if argv[:2] == ["auth", "login"]:
+        return sign_in()
 
     if schema is not None:  # discovery, pruning, the note-taker: Claude's stream format, one structured answer
         time.sleep(min(pause, 1))

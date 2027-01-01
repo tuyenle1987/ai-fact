@@ -1,14 +1,17 @@
 """Every test runs in a sandbox: a tmp HOME, a tmp AI_FACT_HOME, and the fake claude on AI_FACT_CLAUDE.
 
-A guard fails any test that changes the real HOME's ~/.claude/skills, ~/.claude/agents or
-~/Library/LaunchAgents. launchctl and the browser are fakes on PATH, so no test reaches the real ones.
+Guards fail a test that changes the real HOME's ~/.claude/skills, ~/.claude/agents or ~/Library/LaunchAgents,
+or that would start a claude outside its own folder. launchctl, curl and the browser are fakes on PATH, and a
+claude and a curl that refuse to run come right after them, so a shell that misses a fake stops there.
 """
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +78,10 @@ class Sandbox:
     claude_log: Path
     launchctl_log: Path
     browser_log: Path
+    curl_log: Path
+    refused_log: Path  # one line per run of the refusing claude or curl on PATH
+    started: list[dict[str, Any]] = field(default_factory=list)  # each process this test started, and how
+    refused: list[str] = field(default_factory=list)  # each claude outside the test's folder it tried to start
 
     def claude_calls(self) -> list[dict[str, Any]]:
         """Every call the fake claude got, oldest first."""
@@ -100,11 +107,40 @@ def script(path: Path, body: str) -> Path:
     return path
 
 
+WATCHED = ("stdin", "stdout", "stderr", "cwd", "env", "start_new_session")  # how Sandbox.started records a start
+
+
+def only_claudes_inside(box: Sandbox, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A claude that Python starts from outside this test's folder (the real one, on PATH or where its installer
+    puts it) fails the test before it runs. This sees only Python's own starts: a claude a shell looks up on PATH
+    meets the refusing one in the sandbox first."""
+    inside = os.path.realpath(root) + os.sep
+
+    class Guarded(subprocess.Popen):  # type: ignore[type-arg]
+        def __new__(cls, args: Any, *rest: Any, **kw: Any) -> "Guarded":  # before __init__: no half-made Popen
+            argv = [args] if isinstance(args, str | bytes | os.PathLike) else list(args)
+            exe = os.fsdecode(kw.get("executable") or argv[0])
+            path = (kw.get("env") or os.environ).get("PATH")
+            found = exe if os.sep in exe else shutil.which(exe, path=path)
+            claude = found and Path(found).name == "claude" and os.path.exists(found)
+            if claude and not os.path.realpath(found).startswith(inside):
+                box.refused.append(found)
+                pytest.fail(f"this test would run a claude outside its folder: {found}")
+            box.started.append({"argv": [os.fsdecode(a) for a in argv], **{k: kw.get(k) for k in WATCHED}})
+            return super().__new__(cls)
+
+    monkeypatch.setattr(subprocess, "Popen", Guarded)
+
+
 @pytest.fixture(autouse=True)
-def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
-    home, data, bin_dir = tmp_path / "home", tmp_path / "ai-fact-home", tmp_path / "bin"
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Sandbox]:
+    home, data, bin_dir, refuse = tmp_path / "home", tmp_path / "ai-fact-home", tmp_path / "bin", tmp_path / "refuse"
     home.mkdir()
     bin_dir.mkdir()
+    refuse.mkdir()
+    refused_log = tmp_path / "refused.log"
+    for name in ("claude", "curl"):  # next on PATH after the fakes, before the real PATH's own
+        script(refuse / name, f'echo "$0" >> "{refused_log}"\nexit 127')
     box = Sandbox(
         home=home,
         data=data,
@@ -113,22 +149,30 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         claude_log=tmp_path / "claude-calls.jsonl",
         launchctl_log=tmp_path / "launchctl-calls.log",
         browser_log=tmp_path / "browser-calls.log",
+        curl_log=tmp_path / "curl-calls.log",
+        refused_log=refused_log,
     )
     script(bin_dir / "launchctl", f'echo "$@" >> "{box.launchctl_log}"\nexit 1')  # nothing is ever loaded
     script(bin_dir / "browser", f'echo "$@" >> "{box.browser_log}"')
+    script(bin_dir / "curl", f'echo "$@" >> "{box.curl_log}"\nexit 7')  # nothing is ever downloaded
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("AI_FACT_HOME", str(data))
     monkeypatch.setenv("AI_FACT_CLAUDE", str(box.claude))
-    for name in ("AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", "FAKE_CLAUDE_MODE", "FAKE_CLAUDE_STATE", "PORT"):
+    fakes = ("MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN")
+    for name in ("AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", *[f"FAKE_CLAUDE_{f}" for f in fakes], "PORT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FAKE_SLEEP", "0")
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(box.claude_log))
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), str(refuse), os.environ.get("PATH", "")]))
     monkeypatch.setenv("BROWSER", str(bin_dir / "browser"))
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")  # an installed embedder must not download a model
     monkeypatch.setattr(memory, "_embedder", None)  # recency/keyword recall unless a test injects one
     monkeypatch.setattr(memory, "_resolved", True)
-    return box
+    only_claudes_inside(box, tmp_path, monkeypatch)
+    yield box
+    # a refusal the code under test caught and went on from fails the test here
+    hit = box.refused + (refused_log.read_text().split() if refused_log.exists() else [])
+    assert not hit, f"this test tried to run a claude or curl outside its folder: {hit}"
 
 
 HAND_MADE = "---\nname: hand-made\ndescription: mine\n---\nby hand\n"

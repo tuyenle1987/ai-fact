@@ -1,7 +1,9 @@
-// The city screen: every workflow is a building, the agents walk about, and the Main Hall opens every pop-up.
+// The city screen: every workflow is a building, the agents walk about, the Main Hall opens every pop-up, and the
+// advisor next to it sets up Claude Code and chats about the setup.
 import { city3d } from "../city";
 import { byId } from "../helpers";
 import { hudReview, manaHTML } from "../hud";
+import { openAdvisor } from "../popups/advisor";
 import { openAgents, openForm } from "../popups/agents";
 import { openConnectors } from "../popups/connectors";
 import { openExport } from "../popups/export";
@@ -44,7 +46,7 @@ export function paintCity(): void {
         <div class="mana-bars">${manaHTML()}</div>
       </div>
       <button class="btn pri" id="city-menu-btn" style="position:absolute;top:12px;right:12px;z-index:6">🏛 Main Hall</button>
-      <div style="position:absolute;bottom:10px;left:12px;z-index:4;color:#fff;font-size:12px;pointer-events:none;text-shadow:0 1px 3px #000c">drag to orbit · scroll to zoom · click a building to enter · click the Main Hall to build</div>
+      <div style="position:absolute;bottom:10px;left:12px;z-index:4;color:#fff;font-size:12px;pointer-events:none;text-shadow:0 1px 3px #000c">drag to orbit · scroll to zoom · click a building to enter · click the Main Hall to build · click the advisor for setup help</div>
       <div id="city-menu" style="display:none;position:absolute;inset:0;z-index:10;background:#0007;align-items:center;justify-content:center">
         <div style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(430px,92%);box-shadow:0 14px 48px #0006">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b style="font-size:16px">🏛 Main Hall</b><button class="btn sm" id="city-menu-x">✕</button></div>
@@ -94,5 +96,6 @@ export function paintCity(): void {
       goTab("factory");
     },
     openMenu,
+    openAdvisor,
   );
 }

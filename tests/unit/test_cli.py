@@ -95,17 +95,26 @@ def test_help_lists_every_command_but_the_internal_one() -> None:
 def test_serve_starts_the_server_on_the_port_and_opens_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     from ai_fact.api import app as server
 
-    ports: list[int] = []
-    opened: list[str] = []
-    monkeypatch.setattr(server, "serve", ports.append)
-    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
-    monkeypatch.setattr(cli.threading, "Timer", lambda delay, fn, args: type("T", (), {"start": lambda s: fn(*args)})())
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr(server, "serve", lambda port, open_page: calls.append((port, open_page)))
     assert runner.invoke(cli.app, ["serve"]).exit_code == 0
     assert runner.invoke(cli.app, ["serve", "--port", "9999", "--open"]).exit_code == 0
     monkeypatch.setenv("PORT", "8800")
     assert runner.invoke(cli.app, ["serve"]).exit_code == 0
-    assert ports == [8787, 9999, 8800]
-    assert opened == ["http://localhost:9999"]
+    assert calls == [(8787, False), (9999, True), (8800, False)]
+
+
+def test_serve_on_a_busy_port_says_so_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_fact.api import app as server
+
+    def busy(port: int, open_page: bool) -> None:
+        raise server.PortInUse(port)
+
+    monkeypatch.setattr(server, "serve", busy)
+    r = runner.invoke(cli.app, ["serve", "--port", "9999", "--open"])
+    assert (r.exit_code, r.stdout) == (1, "")
+    assert r.stderr == f"error: {server.PortInUse(9999)}\n"
+    assert r.stderr.startswith("error: port 9999 is already in use")
 
 
 def test_setup_seeds_config_once_and_makes_the_folders(sandbox: Sandbox) -> None:
@@ -142,11 +151,20 @@ def test_setup_vector_says_whether_an_embedder_is_there_and_never_installs_one(
     assert "uv tool install 'ai-fact[vector]'" in r.output
 
 
-def test_setup_warns_when_claude_is_missing(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+MISSING = (
+    "WARNING: Claude Code CLI 'claude' not found.\n"
+    "         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor\n"
+    "         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup\n"
+)
+
+
+def test_setup_warns_when_claude_is_missing_and_says_the_advisor_installs_it(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("AI_FACT_CLAUDE", str(sandbox.home / "nope"))
     r = runner.invoke(cli.app, ["setup"])
     assert r.exit_code == 0
-    assert "WARNING: Claude Code CLI 'claude' not found." in r.output
+    assert r.output.startswith(MISSING)
 
 
 GH_USAGE = (

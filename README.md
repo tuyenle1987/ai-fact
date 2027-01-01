@@ -19,6 +19,37 @@ Code reads and runs `claude -p`. One source of truth, thin backend.
 
 ## Setup
 
+On macOS, from a clone or an unzipped download:
+
+```sh
+./install.sh
+```
+
+It installs only what is missing, each from its own source:
+
+- **uv**, through [its official installer](https://docs.astral.sh/uv/getting-started/installation/).
+  uv adds a PATH line to your shell's startup file, so a new terminal finds `uv` and `ai-fact`.
+- **Node 24** from nodejs.org, only when your Node is missing or older than 22. It is checked
+  against nodejs.org's SHA-256 checksums before it is unpacked, kept in
+  `~/Library/Caches/ai-fact/node`, and used only to build the page.
+
+Then it builds the page, installs the `ai-fact` command with uv, runs `ai-fact setup`, and starts
+ai-fact, which opens in your browser. There the advisor next to the Main Hall finishes the
+setup: it installs Claude Code with Claude's official installer and asks you to sign in to your
+Claude account (see [Advisor](#advisor)). Keep the window open while ai-fact runs: Ctrl+C in it
+stops ai-fact. Next time, start it with `ai-fact serve --open`.
+
+It is safe to re-run. A re-run downloads only what is still missing and builds the page and the
+command again from the folder; if ai-fact is already running, it opens the page instead of
+starting a second one, and a restart of that one runs the new version.
+
+It uses port 8787. If another app already has that port, it starts no server, opens no page and
+says so: run it again on a free port, `PORT=<free port> ./install.sh`, and later start ai-fact
+with `ai-fact serve --open --port <that port>`.
+
+On other systems, by hand, with [Claude Code installed](https://code.claude.com/docs/en/setup)
+and signed in (`claude auth login`):
+
 ```sh
 (cd web && npm ci && npm run build)   # from a clone: builds the page into the package
 uv tool install .         # puts the `ai-fact` command on your PATH
@@ -41,6 +72,32 @@ run `npm run dev` in `web/` (it rebuilds on every save) next to `uv run ai-fact 
 `make check` runs CI's gates: ruff, mypy and pytest with coverage for the Python package;
 ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the page
 (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+
+## Advisor
+
+The advisor is the person standing next to the Main Hall in the city (🧭 Advisor). With the page
+served by `ai-fact serve`, it opens by itself while Claude Code is missing or not signed in, and
+on each visit until it has once reached All set in this browser. Click it to open it any time.
+
+It says what it is doing, one line per step, and does the step itself:
+
+1. It checks whether Claude Code is installed and signed in.
+2. When Claude Code is missing, it installs it with Claude's official installer
+   (`curl -fsSL https://claude.ai/install.sh | bash`), on macOS only for now.
+3. The one step it needs you for: signing in to your Claude account. It opens Claude's sign-in
+   page in your browser (`claude auth login`) and waits, up to 10 minutes, until you are signed in.
+4. Then it says All set and chats.
+
+When a step fails, it shows what went wrong, a Try again button, and the same step as a
+Terminal command to copy.
+
+The chat is a Claude Code session of its own with no tools: it cannot run a command, read a file
+or click, so it tells you where to click or what to run. It knows the setup steps (the settings,
+connectors, a first watcher, a first workflow task), and each question goes with a short summary of
+your current setup: Claude Code's version and sign-in, counts, and names, but never a connector's
+target or note, a setting's value, a login, a path or a file's contents. Start the setup guide
+walks you through it one step at a time. The session id is kept in `runs/advisor-session.json`
+and the chat in `logs/advisor.jsonl`, in the data dir.
 
 ## How it runs
 

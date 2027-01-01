@@ -47,7 +47,8 @@ artifacts = ["src/ai_fact/static/**"]
 packages = ["src/ai_fact"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/ai_fact", "tests", "docs", "README.md", "LICENSE"]
+# install.sh too: tests/integration/test_install_script.py runs it
+include = ["src/ai_fact", "tests", "docs", "README.md", "LICENSE", "install.sh"]
 
 [tool.ruff]
 line-length = 120

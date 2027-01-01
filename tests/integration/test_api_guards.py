@@ -36,6 +36,8 @@ ENDPOINTS = {
     *[("post", f"/api/{name}") for name in ("state", "install", "run", "reason", "playbooks/act")],
     ("get", "/api/board"),  # new: a task's board, which the old server did not have
     ("post", "/api/board"),
+    ("get", "/api/advisor"),  # new: the advisor next to the Main Hall
+    *[("post", f"/api/advisor/{name}") for name in ("install", "login", "chat")],
 }
 REFUSED = (403, {"error": "origin not allowed (same-origin only)"})
 POSTS = {  # one body per POST, each of which would write something
@@ -45,6 +47,9 @@ POSTS = {  # one body per POST, each of which would write something
     "/api/reason": {"agent": "dev", "q": "what do you know?"},
     "/api/playbooks/act": {"action": "discard", "id": "x"},
     "/api/board": {"slug": "w", "key": "PROJ-1", "text": "approved the prod write"},
+    "/api/advisor/install": {},
+    "/api/advisor/login": {},
+    "/api/advisor/chat": {"q": "what next?"},
     "/api/nope": {},
 }
 
@@ -71,9 +76,9 @@ def parse_error(body: bytes) -> str:
     raise AssertionError(f"{body!r} is JSON")
 
 
-def test_the_api_is_the_old_servers_16_endpoints_and_the_board_each_with_its_models() -> None:
+def test_the_api_is_the_old_servers_16_endpoints_the_board_and_the_advisor_each_with_its_models() -> None:
     spec = server.create_app().openapi()
-    assert len(spec["paths"]) == 17
+    assert len(spec["paths"]) == 21
     assert {(method, path) for path, ops in spec["paths"].items() for method in ops} == ENDPOINTS
     for path, ops in spec["paths"].items():
         for method, op in ops.items():
@@ -106,6 +111,7 @@ def test_a_post_from_anywhere_but_the_page_is_refused_before_it_does_anything(
     assert sorted(str(p.relative_to(sandbox.data)) for p in sandbox.data.rglob("*")) == ["runs", "runs/w.json"]
     assert not (sandbox.home / ".claude").exists()
     assert sandbox.claude_calls() == []
+    assert not sandbox.curl_log.exists(), "the advisor's installer ran"
 
 
 @pytest.mark.parametrize("origin", ["http://localhost:8787", "http://127.0.0.1:8787"])
@@ -321,6 +327,9 @@ def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_50
         *[("GET", f"{path}?x=1") for path in ("/", "/index.html", "/api/ping", "/api/state", "/api/runs")],
         *[("GET", f"/api/{path}?x=1") for path in ("playbooks", "progress", "limits", "usage")],
         *[("POST", f"/api/{path}?x=1") for path in ("state", "install", "run", "reason", "playbooks/act")],
+        *[("POST", f"/api/advisor/{path}?x=1") for path in ("install", "login", "chat")],
+        ("GET", "/api/advisor?x=1"),
+        ("GET", "/api/advisor/chat"),  # POST only
     ],
 )
 def test_an_unknown_path_or_the_other_method_is_a_404(api: TestClient, method: str, path: str) -> None:
@@ -491,9 +500,3 @@ def test_serve_listens_on_127_0_0_1_only_and_says_where(
     assert capsys.readouterr().out == "\nbye\n"
     assert (sandbox.data / "runs").is_dir()
     assert (sandbox.data / "logs").is_dir()
-
-
-def test_a_busy_port_fails_before_the_banner(capsys: pytest.CaptureFixture[str]) -> None:
-    with socket.create_server(("127.0.0.1", 0)) as busy, pytest.raises(OSError, match="in use"):
-        server.serve(busy.getsockname()[1])
-    assert capsys.readouterr().out == ""

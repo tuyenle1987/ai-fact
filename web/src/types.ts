@@ -219,3 +219,30 @@ export interface ReasonReply {
   used?: number;
   mode?: "session" | "memory"; // what answered: a copy of the agent's Claude Code session, or its memory
 }
+
+export interface AdvisorLine {
+  who: string; // "you" or "advisor"
+  text: string;
+  at: string;
+}
+
+export interface AdvisorStatus {
+  macos: boolean; // the one system the advisor installs Claude Code on, for now
+  installed: boolean;
+  version: string | null;
+  loggedIn: boolean;
+  installing: boolean;
+  signingIn: boolean;
+  history: AdvisorLine[];
+}
+
+export interface AdvisorInstall {
+  ok: boolean;
+  log: string; // the installer's last lines
+  status: AdvisorStatus;
+}
+
+export interface AdvisorReply {
+  answer?: string;
+  error?: string;
+}

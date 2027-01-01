@@ -1,0 +1,333 @@
+"""The advisor, the person next to the Main Hall: is Claude Code installed and signed in, its official installer, its
+sign-in, and a setup chat in one Claude Code session of the advisor's own. Of `claude auth status` only loggedIn is
+read: the rest names the account, so none of it is returned, logged or stored."""
+
+import collections
+import datetime
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import uuid
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from ai_fact import board, claude, paths, playbooks
+from ai_fact.services import state as saved
+
+# Claude Code's official macOS install (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
+INSTALLER = ["bash", "-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
+INSTALL_TIMEOUT = 300  # seconds
+LOGIN_TIMEOUT = 600  # seconds a sign-in waits for the browser before it is stopped
+AUTH_TIMEOUT = 15  # seconds for `claude auth status`
+INSTALLING = threading.Lock()  # held while the installer runs: one install at a time
+SIGNING_IN = threading.Lock()  # held while `claude auth login` runs: one sign-in at a time
+TALKING = threading.Lock()  # one turn at a time: two resuming one session at once would fork its history
+Q_MAX = 4000  # characters in a question
+HISTORY = 50  # messages GET /api/advisor returns
+NOT_INSTALLED = "Claude Code is not installed: the advisor next to the Main Hall installs it."
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a colour or cursor code in the installer's output
+
+
+class Busy(Exception):
+    """An install, a sign-in or a chat turn is already running: the route answers 409."""
+
+
+# ---------- is Claude Code ready ----------
+
+
+def macos() -> bool:
+    """Where the installer runs: it is Claude Code's macOS install."""
+    return platform.system() == "Darwin"
+
+
+def status() -> dict[str, Any]:
+    """Installed (its --version ran), that version, signed in, what is running, and the chat so far."""
+    version = _version()
+    return {
+        "macos": macos(),
+        "installed": version is not None,
+        "version": version,
+        "loggedIn": version is not None and _logged_in(),
+        "installing": INSTALLING.locked(),
+        "signingIn": SIGNING_IN.locked(),
+        "history": history(),
+    }
+
+
+def _version() -> str | None:
+    """The version `claude --version` printed first ("2.1.358 (Claude Code)" gives 2.1.358), or None when it did not
+    run or printed nothing."""
+    try:
+        r = claude.version()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.strip().splitlines()
+    if r.returncode != 0 or not lines:
+        return None
+    return board.clean(re.sub(r"\s*\(Claude Code\)\s*$", "", lines[0]))[:100] or None
+
+
+def _logged_in() -> bool:
+    """True only for a JSON object with "loggedIn": true and exit 0: any failure or other output is signed out."""
+    try:
+        r = claude.auth_status(timeout=AUTH_TIMEOUT)
+        doc = json.loads(r.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+    return r.returncode == 0 and isinstance(doc, dict) and doc.get("loggedIn") is True
+
+
+def history(n: int = HISTORY) -> list[dict[str, str]]:
+    """The chat's last n messages, oldest first, cleaned. A torn or garbled line is skipped."""
+    try:
+        data = paths.advisor_log().read_bytes()
+    except OSError:
+        return []
+    out = []
+    for ln in data.splitlines():
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("who"), str) and isinstance(rec.get("text"), str):
+            at = rec.get("at")
+            out.append({"who": board.clean(rec["who"]), "text": board.clean(rec["text"]), "at": _one_line(at, 40)})
+    return out[-n:]
+
+
+# ---------- installing it ----------
+
+
+def install() -> dict[str, Any]:
+    """Claude Code's official installer, when Claude Code is missing: macOS only for now, one at a time, stopped
+    after INSTALL_TIMEOUT. ok, the last lines it printed, and the status after it."""
+    if not macos():
+        raise ValueError(
+            "The advisor installs Claude Code on macOS only for now. "
+            "Elsewhere, install it as https://code.claude.com/docs/en/setup says."
+        )
+    if not INSTALLING.acquire(blocking=False):
+        raise Busy("Claude Code is already being installed: wait for it to finish")
+    try:
+        rc, log = (0, "Claude Code is already installed.") if _version() is not None else _run_installer()
+    finally:
+        INSTALLING.release()
+    now = status()  # after the release, so it says no install is running
+    return {"ok": rc == 0 and now["installed"], "log": log, "status": now}
+
+
+def _run_installer() -> tuple[int | None, str]:
+    """Its own process group, so a timeout stops curl and the script it feeds, not only the shell."""
+    p = subprocess.Popen(
+        INSTALLER,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        cwd=claude.workdir(),
+        start_new_session=True,
+    )
+    try:
+        out, _ = p.communicate(timeout=INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, _ = p.communicate()
+        return None, _tail(out, f"(stopped: the installer ran over {INSTALL_TIMEOUT} seconds)")
+    return p.returncode, _tail(out)
+
+
+def _tail(out: bytes, note: str = "", n: int = 20) -> str:
+    """The last n lines printed, as a terminal would leave them (a line redrawn with \\r shows its last state),
+    without colour codes, then the note."""
+    text = board.clean(out.decode("utf-8", "replace"))
+    lines = [ANSI.sub("", ln.rstrip("\r").rsplit("\r", 1)[-1]).rstrip() for ln in text.split("\n")]
+    return "\n".join([ln for ln in lines if ln.strip()][-n:] + ([note] if note else []))
+
+
+# ---------- signing in ----------
+
+
+def login() -> dict[str, bool]:
+    """Starts `claude auth login`, which opens Claude's sign-in page in the browser, and answers at once: started is
+    false when already signed in, so nothing ran. Stopped after LOGIN_TIMEOUT."""
+    if _version() is None:
+        raise ValueError(NOT_INSTALLED)
+    if not SIGNING_IN.acquire(blocking=False):
+        raise Busy("a sign-in is already running: finish it in the browser page it opened")
+    started = False
+    try:
+        if not _logged_in():
+            p = claude.start_login()
+            threading.Thread(target=_end_login, args=(p, LOGIN_TIMEOUT), daemon=True).start()
+            started = True
+    finally:
+        if not started:
+            SIGNING_IN.release()
+    return {"started": started}
+
+
+def _end_login(p: subprocess.Popen[bytes], limit: float) -> None:
+    """Waits for the sign-in to end, or stops it at the limit, then lets the next one start."""
+    try:
+        p.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    finally:
+        SIGNING_IN.release()
+
+
+# ---------- the chat ----------
+
+
+def chat(q: Any) -> dict[str, Any]:
+    """One turn: this setup's snapshot and the question to the advisor's session; both messages go into the chat
+    log. A blank question, or one over Q_MAX, is refused (a 400) before anything runs or is written."""
+    text = board.clean(q if isinstance(q, str) else "").strip()
+    if not text:
+        raise ValueError("type a question first")
+    if len(text) > Q_MAX:
+        raise ValueError(f"a question is at most {Q_MAX} characters")
+    if not shutil.which(paths.claude_bin()):
+        return {"error": NOT_INSTALLED}
+    if not TALKING.acquire(blocking=False):
+        raise Busy("the advisor is still answering the last question")
+    try:
+        return _turn(text)
+    finally:
+        TALKING.release()
+
+
+def _turn(q: str) -> dict[str, Any]:
+    """The session is saved only once a turn it began answers, so a failed first turn leaves no id behind."""
+    prompt, guide = f"{snapshot()}\n\nThe person says:\n{q}", paths.advisor_guide().read_text()
+    sid = _session()
+    create = sid is None
+    sid = sid or str(uuid.uuid4())
+    try:
+        rc, out = claude.advisor_turn(prompt=prompt, guide=guide, session_id=sid, create=create)
+        if rc != 0 and not create:  # its session may be gone (deleted, or made elsewhere): begin a new one
+            sid, create = str(uuid.uuid4()), True
+            rc, out = claude.advisor_turn(prompt=prompt, guide=guide, session_id=sid, create=create)
+    except FileNotFoundError:
+        return {"error": NOT_INSTALLED}
+    except subprocess.TimeoutExpired:
+        return {"error": "the advisor took too long to answer: ask again"}
+    answer = board.clean(out).strip()
+    if rc != 0 or not answer:
+        return {"error": "the advisor could not answer" + (f": {answer[:300]}" if answer else "")}
+    if create:
+        _save_session(sid)
+    _log([("you", q), ("advisor", answer)])
+    return {"answer": answer}
+
+
+def _session() -> str | None:
+    """The saved session id; None (a new session) when the file is missing, not JSON or not {"id": <uuid>}."""
+    try:
+        return str(uuid.UUID(json.loads(paths.advisor_session_file().read_text())["id"]))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
+def _save_session(sid: str) -> None:
+    f = paths.advisor_session_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"id": sid}))
+    os.replace(tmp, f)  # a reader sees the old id or the new one, never half
+
+
+def _log(messages: Iterable[tuple[str, str]]) -> None:
+    """One line per message, after a newline when the last line was torn, so no line swallows the next."""
+    at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    lines = "".join(json.dumps({"who": who, "text": text, "at": at}) + "\n" for who, text in messages)
+    f = paths.advisor_log()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "ab+") as fh:
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")
+        fh.write(lines.encode())
+
+
+# ---------- what the advisor is told about this setup ----------
+
+
+def snapshot() -> str:
+    """This setup in under 1,500 characters: Claude Code, the saved config's counts, what is installed, the
+    connectors with a target by name only, and whether each setting is set. Never a connector's target or note, a
+    setting's value, a login, a host, a path or a file's text."""
+    version = _version()
+    claude_line = f"{version}, {'signed in' if _logged_in() else 'not signed in'}" if version else "not installed"
+    doc = saved.load()
+    doc = doc if isinstance(doc, dict) else {}
+    watchers, hand, tasks, conns = (_records(doc, k) for k in ("playbooks", "skills", "tasks", "connectors"))
+    installed_watchers = [w.get("name") for w in watchers if _exists(paths.run_spec(_slug(w.get("name"))))]
+    drafts = playbooks.load("drafts.json", {})  # what discovery drafted; a person installs them in Playbooks
+    found = [s for s, d in (drafts.items() if isinstance(drafts, dict) else []) if _installed(d)]
+    found += [k.get("name") for k in hand if _exists(paths.skills_dir() / _slug(k.get("name")) / "SKILL.md")]
+    ready = [c.get("name") or c.get("type") for c in conns if _one_line(c.get("target"), 200)]
+    states = collections.Counter(_one_line(t.get("status"), 20) or "no status" for t in tasks)
+    saved_note = "" if paths.config_file().exists() else " (nothing saved yet: the starter examples)"
+    return "\n".join(
+        [
+            "Current setup, read by ai-fact just now:",
+            f"- Claude Code: {claude_line}",
+            f"- Saved config{saved_note}: {len(watchers)} watchers, {len(hand)} playbooks written by hand, "
+            f"{len(_records(doc, 'agents'))} agents, {len(_records(doc, 'workflows'))} workflows, {len(tasks)} tasks"
+            + (" (" + ", ".join(f"{n} {s}" for s, n in sorted(states.items())[:5]) + ")" if tasks else ""),
+            f"- Watchers installed: {_names(installed_watchers)} ({len(watchers) - len(installed_watchers)} not)",
+            f"- Playbooks installed: {_names(found)}",
+            f"- Connectors set up (a target filled in): {_names(ready)} ({len(conns) - len(ready)} not)",
+            f"- Ticket link base: {_set(doc.get('trackerBase'))}",
+            f"- Time zone: {_set(doc.get('timeZone'))}",
+        ]
+    )
+
+
+def _set(x: Any) -> str:
+    """Whether a setting is filled in: its value may name a host, so it is never sent."""
+    return "set" if _one_line(x, 1) else "not set"
+
+
+def _installed(draft: Any) -> bool:
+    return isinstance(draft, dict) and draft.get("status") == "installed"
+
+
+def _exists(f: Path) -> bool:
+    """Whether Install wrote f; False when that cannot be told. On Python 3.12 exists() raises instead of answering
+    for a name longer than a file name holds, which a saved name may slug to, or in a folder it may not enter."""
+    try:
+        return f.exists()
+    except OSError:
+        return False
+
+
+def _records(doc: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """doc[key]'s objects: a hand-edited config may hold anything there."""
+    v = doc.get(key)
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _slug(name: Any) -> str:
+    """The page's slug() of a name, which its Install writes the files and run-spec under."""
+    return re.sub(r"[^a-z0-9]+", "-", (name if isinstance(name, str) and name else "item").lower()).strip("-") or "item"
+
+
+def _one_line(x: Any, n: int) -> str:
+    """x cleaned onto one line and cut to n characters; "" for anything but text."""
+    return " ".join(board.clean(x).split())[:n] if isinstance(x, str) else ""
+
+
+def _names(items: Iterable[Any], most: int = 6) -> str:
+    """Up to `most` names of up to 30 characters, then how many more; "none" for none."""
+    names = [s for s in (_one_line(x, 30) for x in items) if s]
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more if names else "none"

@@ -3,8 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-// The server under test runs in a sandbox: a tmp HOME and data dir, with the fake claude and a fake launchctl,
-// so nothing reaches the real HOME, launchd or Claude. Workers load this file again; the env keeps one sandbox.
+// The server under test runs in a sandbox: a tmp HOME and data dir, with the fake claude, a fake launchctl and a curl
+// that downloads nothing, so nothing reaches the real HOME, launchd or Claude, and the advisor's installer cannot
+// run. Workers load this file again; the env keeps one sandbox.
 const root = resolve(import.meta.dirname, "..");
 const sandbox = (process.env.AI_FACT_E2E_SANDBOX ??= mkdtempSync(join(tmpdir(), "ai-fact-e2e-")));
 const home = join(sandbox, "home"),
@@ -22,7 +23,10 @@ function script(name: string, body: string): string {
 }
 const claude = script("claude", `exec "${join(venv, "python")}" "${join(root, "tests", "fakes", "fake_claude.py")}" "$@"`);
 script("launchctl", "exit 1"); // nothing is ever loaded
-for (const k of ["AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", "FAKE_CLAUDE_MODE", "FAKE_CLAUDE_STATE", "PORT"]) delete process.env[k];
+script("curl", 'echo "blocked: curl $*" >&2; exit 1');
+// the fake claude is installed and signed in: its defaults, whatever this shell has set
+const fakes = ["MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN"].map((k) => `FAKE_CLAUDE_${k}`);
+for (const k of ["AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", ...fakes, "PORT"]) delete process.env[k];
 
 export default defineConfig({
   testDir: "e2e",

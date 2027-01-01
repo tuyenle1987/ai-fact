@@ -16,7 +16,12 @@ interface Mover {
   ph: number;
 }
 
-export function city3d(mount: HTMLElement, onEnter: (wfId: string) => void, onMainHall: () => void): CityApi {
+export function city3d(
+  mount: HTMLElement,
+  onEnter: (wfId: string) => void,
+  onMainHall: () => void,
+  onAdvisor: () => void,
+): CityApi {
   const wfs = state.workflows;
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme:dark)").matches;
   const scene = new THREE.Scene();
@@ -151,6 +156,15 @@ export function city3d(mount: HTMLElement, onEnter: (wfId: string) => void, onMa
   const hallLab = label("🏛 Main Hall");
   hallLab.position.set(cx, 5.3, -GAP);
   scene.add(hallLab);
+  // the advisor stands still in front of the hall, to its left as the camera starts, so the hall's label stays clear
+  const advisor = person(0xd6452f, undefined);
+  advisor.position.set(cx + 2.6, 0, -GAP + 2.2);
+  advisor.userData.advisor = true;
+  scene.add(advisor);
+  clickable.push(advisor);
+  const advLab = label("🧭 Advisor");
+  advLab.position.set(cx + 2.6, 2.75, -GAP + 2.2);
+  scene.add(advLab);
   for (let j = 0; j < Math.min(6, wfs.length + 2); j++) {
     const pe = person(PAL[j % PAL.length], state.agents[j]?.effort);
     const bx = cx + (Math.random() * 2 - 1) * gsz * 0.3,
@@ -180,6 +194,7 @@ export function city3d(mount: HTMLElement, onEnter: (wfId: string) => void, onMa
     camera.lookAt(cx, 0.5, cz);
   }
   place();
+  advisor.rotation.y = Math.atan2(camera.position.x - advisor.position.x, camera.position.z - advisor.position.z);
   const el = renderer.domElement;
   el.style.cursor = "grab";
   el.style.touchAction = "none";
@@ -212,11 +227,13 @@ export function city3d(mount: HTMLElement, onEnter: (wfId: string) => void, onMa
       const mouse = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
       const ray = new THREE.Raycaster();
       ray.setFromCamera(mouse, camera);
-      const hit = ray.intersectObjects(clickable)[0];
-      if (hit) {
-        if (hit.object.userData.mainhall) onMainHall();
-        else if (hit.object.userData.wf) onEnter(hit.object.userData.wf as string);
-      }
+      // recursive: the advisor is a group, so a ray hits one of its parts; its flag is on the group
+      const hit = ray.intersectObjects(clickable, true)[0];
+      let o: THREE.Object3D | null = hit ? hit.object : null;
+      while (o && !o.userData.advisor && !o.userData.mainhall && !o.userData.wf) o = o.parent;
+      if (o?.userData.advisor) onAdvisor();
+      else if (o?.userData.mainhall) onMainHall();
+      else if (o?.userData.wf) onEnter(o.userData.wf as string);
     }
   });
   el.addEventListener(

@@ -55,6 +55,11 @@ def sessions_file() -> Path:
     return runs_dir() / "agent-sessions.json"
 
 
+def advisor_session_file() -> Path:
+    """The advisor's one claude session id. Its own file: an agent may be named advisor."""
+    return runs_dir() / "advisor-session.json"
+
+
 def locks_dir() -> Path:
     return runs_dir() / "locks"
 
@@ -90,6 +95,11 @@ def log_file(slug: str, key: str = "") -> Path:
 def board_file(slug: str, key: str = "") -> Path:
     """A task's board (board.py): its run log's name with .board.jsonl."""
     return log_file(slug, key).with_suffix(".board.jsonl")
+
+
+def advisor_log() -> Path:
+    """The advisor chat: one {who, text, at} line per message."""
+    return logs_dir() / "advisor.jsonl"
 
 
 def report_file(slug: str, stamp: str) -> Path:
@@ -161,6 +171,11 @@ def claude_bin() -> str:
 def seed_file() -> Path:
     """The ONE copy of the starter examples."""
     return PACKAGE / "examples" / "seed.json"
+
+
+def advisor_guide() -> Path:
+    """What the advisor is told to do, appended to its system prompt on every turn."""
+    return PACKAGE / "advisor.md"
 
 
 def static_dir() -> Path:

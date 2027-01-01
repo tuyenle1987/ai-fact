@@ -1,7 +1,8 @@
-"""The API as the page calls it, for the test_api_* files."""
+"""The API as the page calls it, for the test_api_* files, and the ports and addresses a server test listens on."""
 
 import socket
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ai_fact.api.app import create_app
@@ -20,3 +21,27 @@ def free_port() -> int:
         s.bind(("127.0.0.1", 0))
         port: int = s.getsockname()[1]
         return port
+
+
+def ipv6() -> bool:
+    """Whether this host has IPv6 loopback: a container may not."""
+    try:
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+NO_IPV6 = pytest.mark.skipif(not ipv6(), reason="this host has no IPv6 loopback")
+# Where another app can hold a port that `localhost:<port>` reaches: each must count as taken
+ADDRESSES = [
+    pytest.param("127.0.0.1", id="loopback4"),
+    pytest.param("0.0.0.0", id="wildcard4"),
+    pytest.param("::1", id="loopback6", marks=NO_IPV6),
+    pytest.param("::", id="wildcard6", marks=NO_IPV6),
+]
+
+
+def family(host: str) -> socket.AddressFamily:
+    return socket.AF_INET6 if ":" in host else socket.AF_INET

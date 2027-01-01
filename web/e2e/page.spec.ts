@@ -22,14 +22,22 @@ test.beforeEach(({ page }) => {
 });
 test.afterEach(() => expect(errors).toEqual([]));
 
+// The advisor opens by itself on a first visit. A test that needs the city clear says it has said All set already.
+async function advisorSeen(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem("ai-fact-advisor", "all-set"));
+}
+
 async function mainHall(page: Page, open: string): Promise<void> {
   await page.click("#city-menu-btn");
   await page.click(`.mh-go[data-go="${open}"]`);
 }
 
-// Where the city's starting camera draws a point, for the 5 starter workflows (3 columns x 2 rows, 7 apart).
-// It repeats city.ts's orbit (theta -0.8, phi 0.82, rad = max(gsz * 0.75, 22)): change both together.
-function onCityScreen(p: Vector3, w: number, h: number): { x: number; y: number } {
+// Where the city's starting camera draws a point on the canvas at box, for the 5 starter workflows (3 columns x 2
+// rows, 7 apart). It repeats city.ts's orbit (theta -0.8, phi 0.82, rad = max(gsz * 0.75, 22)): change both together.
+async function onCityScreen(page: Page, p: Vector3): Promise<{ x: number; y: number }> {
+  const box = await page.locator("#city-stage canvas").boundingBox();
+  if (!box) throw new Error("no city canvas");
+  const { x, y, width: w, height: h } = box;
   const cx = 7,
     cz = 3.5,
     rad = Math.max((3 * 7 + 16) * 0.75, 22),
@@ -40,7 +48,7 @@ function onCityScreen(p: Vector3, w: number, h: number): { x: number; y: number 
   cam.lookAt(cx, 0.5, cz);
   cam.updateMatrixWorld();
   const v = p.clone().project(cam);
-  return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h };
+  return { x: x + ((v.x + 1) / 2) * w, y: y + ((1 - v.y) / 2) * h };
 }
 
 test("the city loads from ai-fact serve with the starter examples and the usage bars", async ({ page }) => {
@@ -58,6 +66,7 @@ test("the built page opens from disk too, offline on the starter examples", asyn
 });
 
 test("a new watcher saves to config.json, installs a plist pinned to this ai-fact, and runs with a live log", async ({ page }) => {
+  await advisorSeen(page);
   await page.goto("/");
   await mainHall(page, "playbooks");
   await page.click("#pb-new");
@@ -77,11 +86,11 @@ test("a new watcher saves to config.json, installs a plist pinned to this ai-fac
 });
 
 test("clicking a building opens its line; Play walks the steps and live mode reads the server", async ({ page }) => {
+  await advisorSeen(page);
   await page.goto("/");
   await expect(page.locator("#city-stage canvas")).toHaveCount(1);
-  const { width, height } = page.viewportSize() ?? { width: 1280, height: 720 };
   // the 3rd starter workflow (3 steps): city.ts puts it at x 14, z 0, 1.6 + 0.5 a step tall
-  const at = onCityScreen(new Vector3(14, (1.6 + 3 * 0.5) / 2, 0), width, height);
+  const at = await onCityScreen(page, new Vector3(14, (1.6 + 3 * 0.5) / 2, 0));
   await page.mouse.click(at.x, at.y);
   await expect(page.locator("#hud-name")).toHaveText("🏭 Support escalation triage");
   await expect(page.locator("#hud-meta")).toHaveText("1 agent · 1 human gate");
@@ -94,4 +103,26 @@ test("clicking a building opens its line; Play walks the steps and live mode rea
 
   await page.click("#fac-back");
   await expect(page.locator("#city-hud")).toContainText("5 buildings");
+});
+
+test("a first visit opens the advisor by itself: it checks Claude Code and the sign-in, says All set, and chats", async ({ page }) => {
+  await page.goto("/");
+  const steps = page.locator("#adv-steps");
+  await expect(page.locator("#city-form-card")).toContainText("🧭 Advisor");
+  await expect(steps).toContainText("All set. Ask me anything, or start the setup guide.");
+  await expect(steps).toHaveText(/^Checking your Mac…\s*✓ Claude Code 2\.1\.0\s*✓ Signed in to Claude\s*All set\./); // the fake claude
+  await page.click("#adv-guide");
+  await expect(page.locator("#adv-msgs")).toContainText("fake reply (session "); // a Claude Code session of its own
+  await expect(page.locator("#adv-send")).toBeEnabled();
+
+  // once it has said All set, it stays closed; a click on the figure opens it, with the chat so far
+  const checked = page.waitForResponse((r) => r.url().endsWith("/api/advisor"));
+  await page.reload();
+  await checked;
+  await page.waitForTimeout(300); // what it does with that answer
+  await expect(page.locator("#city-form")).toBeHidden();
+  const at = await onCityScreen(page, new Vector3(7 + 2.6, 0.97, -7 + 2.2)); // its shirt: city.ts and people.ts
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator("#adv-msgs")).toContainText("Guide me through setting up ai-fact, one step at a time.");
+  await expect(page.locator("#adv-guide")).toBeHidden();
 });

@@ -170,5 +170,9 @@ def test_setup_with_no_claude_still_sets_up_and_says_why_runs_will_not_work(
     monkeypatch.setenv("AI_FACT_CLAUDE", str(sandbox.home / "no-claude"))
     r = ai_fact("setup")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.startswith("WARNING: Claude Code CLI 'claude' not found.\n")
+    assert r.stdout.startswith(
+        "WARNING: Claude Code CLI 'claude' not found.\n"
+        "         On macOS the advisor in the page installs it: start ai-fact serve --open, then the advisor\n"
+        "         next to the Main Hall takes it from there. Elsewhere: https://code.claude.com/docs/en/setup\n"
+    )
     assert (sandbox.data / "config.json").is_file()

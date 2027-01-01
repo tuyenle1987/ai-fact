@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -176,6 +177,35 @@ def test_the_shim_is_rewritten_only_when_it_changes(sandbox: Sandbox, monkeypatc
     claude.env()
     assert shim.read_text().startswith("#!/bin/sh\nexec ")
     assert os.access(shim, os.X_OK)
+
+
+def test_two_requests_writing_a_new_shim_at_once_both_get_it(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server answers on several threads: a page's first load reads the usage and the advisor's status at once,
+    and in a new data dir each call writes the shim."""
+    both_written = threading.Barrier(2)
+    move = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        both_written.wait(timeout=5)  # each thread has written its temporary file before either moves it
+        move(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    failed: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            claude.env()
+        except Exception as e:
+            failed.append(e)
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert failed == []
+    assert [p.name for p in (sandbox.data / "bin").iterdir()] == ["ai-fact"], "no temporary file is left"
+    assert (sandbox.data / "bin" / "ai-fact").read_text().startswith("#!/bin/sh\nexec ")
 
 
 def test_path_keeps_one_shim_and_drops_empty_entries(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:

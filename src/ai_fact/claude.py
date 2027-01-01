@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ def env() -> dict[str, str]:
     exe, body = shim / "ai-fact", f'#!/bin/sh\nexec {shlex.join(paths.ai_fact_command())} "$@"\n'
     if not exe.exists() or exe.read_text() != body:
         shim.mkdir(parents=True, exist_ok=True)
-        tmp = shim / f".ai-fact.{os.getpid()}"
+        tmp = shim / f".ai-fact.{os.getpid()}.{threading.get_ident()}"  # per thread: two requests may write at once
         tmp.write_text(body)
         tmp.chmod(0o755)
         os.replace(tmp, exe)  # atomic: a run starting at the same moment sees the old file or the new one
@@ -142,6 +143,31 @@ def usage_argv() -> list[str]:
     ]
 
 
+def advisor_argv(*, prompt: str, guide: str, session_id: str, create: bool) -> list[str]:
+    """The setup advisor's turn in its one session, made with --session-id the first time, else --resume'd. No tools
+    and no MCP: it tells the person where to click. Its guide goes on every turn. No --model: the account's default
+    answers, since a new account's plan may not include a model named here."""
+    return [
+        paths.claude_bin(),
+        *["-p", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--append-system-prompt", guide, "--session-id" if create else "--resume", session_id, prompt],
+    ]
+
+
+def version_argv() -> list[str]:
+    return [paths.claude_bin(), "--version"]
+
+
+def auth_status_argv() -> list[str]:
+    """One JSON object. Only its loggedIn field is read: the rest names the account."""
+    return [paths.claude_bin(), "auth", "status", "--json"]
+
+
+def auth_login_argv() -> list[str]:
+    """Opens Claude's sign-in page in the default browser, then waits for the page to call it back."""
+    return [paths.claude_bin(), "auth", "login"]
+
+
 # ---------- running them ----------
 
 
@@ -231,3 +257,45 @@ def read_usage(*, timeout: float = 60) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         usage_argv(), input="/usage", capture_output=True, text=True, timeout=timeout, cwd=workdir(), env=env()
     )
+
+
+def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Stdin closed; a byte that is not UTF-8 is read as U+FFFD, never a crash."""
+    return subprocess.run(
+        argv,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        cwd=workdir(),
+        env=env(),
+    )
+
+
+def version(*, timeout: float = 10) -> subprocess.CompletedProcess[str]:
+    """Raises FileNotFoundError / TimeoutExpired, as the calls below do."""
+    return _run(version_argv(), timeout)
+
+
+def auth_status(*, timeout: float = 15) -> subprocess.CompletedProcess[str]:
+    return _run(auth_status_argv(), timeout)
+
+
+def start_login() -> subprocess.Popen[bytes]:
+    """Its output holds a one-time sign-in link, so it goes nowhere. It stays in this process group: a Ctrl+C in
+    the terminal running the server stops it too."""
+    return subprocess.Popen(
+        auth_login_argv(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=workdir(),
+        env=env(),
+    )
+
+
+def advisor_turn(*, prompt: str, guide: str, session_id: str, create: bool, timeout: float = 180) -> tuple[int, str]:
+    """The return code and the reply, or on a failure what claude said about it."""
+    r = _run(advisor_argv(prompt=prompt, guide=guide, session_id=session_id, create=create), timeout)
+    return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()

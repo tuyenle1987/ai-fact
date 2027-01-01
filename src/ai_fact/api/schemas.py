@@ -223,3 +223,38 @@ class Usage(Record):
     meters: list[Meter] = Field(default_factory=list)
     checked: float | None = None
     tried: float | None = None
+
+
+# ---------- the advisor ----------
+
+
+class AdvisorLine(BaseModel):
+    """One message of the advisor chat, as logs/advisor.jsonl keeps it."""
+
+    who: str = Field(description="you or advisor")
+    text: str
+    at: str
+
+
+class AdvisorStatus(BaseModel):
+    macos: bool = Field(description="this is macOS, the one system the advisor installs Claude Code on")
+    installed: bool = Field(description="`claude --version` ran")
+    version: str | None = Field(description="the version it printed, e.g. 2.1.358; null when it did not run")
+    loggedIn: bool = Field(description="the loggedIn field of `claude auth status --json`, and nothing else of it")
+    installing: bool = Field(description="Claude Code's installer is running")
+    signingIn: bool = Field(description="`claude auth login` is running")
+    history: list[AdvisorLine] = Field(description="the chat's last 50 messages, oldest first")
+
+
+class AdvisorInstall(BaseModel):
+    ok: bool
+    log: str = Field(description="the installer's last lines, or why nothing ran")
+    status: AdvisorStatus = Field(description="the status after it")
+
+
+class AdvisorLogin(BaseModel):
+    started: bool = Field(description="false when already signed in: nothing ran")
+
+
+class AdvisorAnswer(BaseModel):
+    answer: str
