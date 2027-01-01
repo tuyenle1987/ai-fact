@@ -1,0 +1,279 @@
+/* ---------- SimCity-style city view ---------- */
+import * as THREE from "three";
+import { box, cone, person, walk } from "./people";
+import { state } from "./state";
+import { agentOf, wfAgentIds, wfSteps } from "./workflow";
+
+export interface CityApi {
+  resetView(): void;
+  dispose(): void;
+}
+
+interface Mover {
+  wk: THREE.Group;
+  bx: number;
+  bz: number;
+  ph: number;
+}
+
+export function city3d(mount: HTMLElement, onEnter: (wfId: string) => void, onMainHall: () => void): CityApi {
+  const wfs = state.workflows;
+  const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme:dark)").matches;
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, (mount.clientWidth || 800) / (mount.clientHeight || 480), 0.1, 2000);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(mount.clientWidth || 800, mount.clientHeight || 480);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  mount.appendChild(renderer.domElement);
+  scene.add(new THREE.HemisphereLight(0xbfe3ff, 0x4a6b3a, dark ? 0.5 : 0.95));
+  scene.add(new THREE.AmbientLight(0xffffff, dark ? 0.2 : 0.3));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.9);
+  dl.position.set(14, 26, 12);
+  dl.castShadow = true;
+  dl.shadow.mapSize.set(1024, 1024);
+  const sc = dl.shadow.camera;
+  sc.left = -45;
+  sc.right = 45;
+  sc.top = 45;
+  sc.bottom = -45;
+  sc.near = 1;
+  sc.far = 110;
+  scene.add(dl);
+
+  const cols = Math.max(1, Math.ceil(Math.sqrt(wfs.length || 1))),
+    GAP = 7,
+    rows = Math.ceil((wfs.length || 1) / cols);
+  const cx = ((cols - 1) * GAP) / 2,
+    cz = ((rows - 1) * GAP) / 2,
+    gsz = Math.max(cols, rows) * GAP + 16;
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(gsz, gsz),
+    new THREE.MeshStandardMaterial({ color: dark ? 0x1c2a20 : 0x9ed184 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(cx, 0, cz);
+  ground.receiveShadow = true;
+  scene.add(ground);
+  scene.fog = new THREE.Fog(dark ? 0x10151c : 0xcfe6ff, Math.max(gsz * 0.9, 40), Math.max(gsz * 2.2, 110));
+  const grid = new THREE.GridHelper(gsz, Math.round(gsz / 2), dark ? 0x2a3a2e : 0x84ba6f, dark ? 0x24302a : 0x8fc47c);
+  grid.position.set(cx, 0.02, cz);
+  scene.add(grid);
+
+  const PAL = [0x3b6fe0, 0x1e7b4f, 0x9a6200, 0x7a3fb0, 0x1f8a9b];
+  const clickable: THREE.Object3D[] = [],
+    movers: Mover[] = [];
+  function label(text: string): THREE.Sprite {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 64;
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#000a";
+    g.fillRect(0, 0, 256, 64);
+    g.fillStyle = "#fff";
+    g.font = "bold 22px Arial";
+    g.textAlign = "center";
+    g.fillText((text || "").slice(0, 22), 128, 40);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+    sp.scale.set(4, 1, 1);
+    return sp;
+  }
+
+  wfs.forEach((w, i) => {
+    const x = (i % cols) * GAP,
+      z = Math.floor(i / cols) * GAP;
+    const steps = wfSteps(w).filter((s) => s.do).length,
+      h = 1.6 + steps * 0.5;
+    const ag = wfAgentIds(w)[0],
+      col = PAL[Math.max(0, state.agents.findIndex((a) => a.id === ag)) % PAL.length];
+    const b = new THREE.Mesh(new THREE.BoxGeometry(3, h, 3), new THREE.MeshStandardMaterial({ color: col }));
+    b.position.set(x, h / 2, z);
+    b.userData.wf = w.id;
+    b.castShadow = true;
+    b.receiveShadow = true;
+    scene.add(b);
+    clickable.push(b);
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(3.3, 0.3, 3.3),
+      new THREE.MeshStandardMaterial({ color: dark ? 0x11151a : 0x343a42 }),
+    );
+    roof.position.set(x, h + 0.15, z);
+    roof.userData.wf = w.id;
+    roof.castShadow = true;
+    scene.add(roof);
+    clickable.push(roof);
+    const wrows = Math.max(1, Math.round(h / 1.1));
+    for (let ry = 0; ry < wrows; ry++)
+      for (let rx = -1; rx <= 1; rx++) {
+        const win = new THREE.Mesh(
+          new THREE.BoxGeometry(0.5, 0.6, 0.08),
+          new THREE.MeshStandardMaterial({ color: 0x10141a, emissive: 0xffd36b, emissiveIntensity: 0.6 }),
+        );
+        win.position.set(x + rx * 0.9, 0.85 + ry * 1.1, z + 1.52);
+        scene.add(win);
+      }
+    const lab = label(w.name || "workflow");
+    lab.position.set(x, h + 1.2, z);
+    scene.add(lab);
+    const wk = person(col, agentOf(wfAgentIds(w)[0])?.effort);
+    wk.position.set(x + 2.2, 0, z + 2.2);
+    scene.add(wk);
+    movers.push({ wk, bx: x + 2.2, bz: z + 2.2, ph: i * 1.7 });
+  });
+
+  const roadMat = new THREE.MeshStandardMaterial({ color: dark ? 0x2b2f34 : 0x717680 });
+  for (let c = 0; c <= cols; c++) {
+    const rd = new THREE.Mesh(new THREE.PlaneGeometry(1.8, gsz), roadMat);
+    rd.rotation.x = -Math.PI / 2;
+    rd.position.set(c * GAP - GAP / 2, 0.03, cz);
+    scene.add(rd);
+  }
+  for (let r = 0; r <= rows; r++) {
+    const rd = new THREE.Mesh(new THREE.PlaneGeometry(gsz, 1.8), roadMat);
+    rd.rotation.x = -Math.PI / 2;
+    rd.position.set(cx, 0.03, r * GAP - GAP / 2);
+    scene.add(rd);
+  }
+  const sun = new THREE.Mesh(new THREE.SphereGeometry(1.4, 20, 16), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
+  scene.add(sun);
+  const hall = box(3.4, 3.4, 3.4, 0xd9a441);
+  hall.position.set(cx, 1.7, -GAP);
+  hall.userData.mainhall = true;
+  scene.add(hall);
+  clickable.push(hall);
+  const hallRoof = new THREE.Mesh(new THREE.ConeGeometry(2.7, 1.5, 4), new THREE.MeshStandardMaterial({ color: 0x8a5a1a }));
+  hallRoof.rotation.y = Math.PI / 4;
+  hallRoof.position.set(cx, 4.1, -GAP);
+  hallRoof.userData.mainhall = true;
+  scene.add(hallRoof);
+  clickable.push(hallRoof);
+  const hallLab = label("🏛 Main Hall");
+  hallLab.position.set(cx, 5.3, -GAP);
+  scene.add(hallLab);
+  for (let j = 0; j < Math.min(6, wfs.length + 2); j++) {
+    const pe = person(PAL[j % PAL.length], state.agents[j]?.effort);
+    const bx = cx + (Math.random() * 2 - 1) * gsz * 0.3,
+      bz = cz + (Math.random() * 2 - 1) * gsz * 0.3;
+    pe.position.set(bx, 0, bz);
+    scene.add(pe);
+    movers.push({ wk: pe, bx, bz, ph: j * 2.1 });
+  }
+  for (let j = 0; j < Math.max(5, cols * rows + 2); j++) {
+    const tx = cx + (Math.random() * 2 - 1) * gsz * 0.44,
+      tz = cz + (Math.random() * 2 - 1) * gsz * 0.44;
+    const trunk = box(0.24, 0.9, 0.24, 0x6b4a2a);
+    trunk.position.set(tx, 0.45, tz);
+    trunk.castShadow = true;
+    scene.add(trunk);
+    const fol = cone(0.95, 1.7, 0x2f8f4a);
+    fol.position.set(tx, 1.6, tz);
+    fol.castShadow = true;
+    scene.add(fol);
+  }
+
+  let theta = -0.8,
+    phi = 0.82,
+    rad = Math.max(gsz * 0.75, 22);
+  function place(): void {
+    camera.position.set(cx + rad * Math.sin(phi) * Math.cos(theta), rad * Math.cos(phi), cz + rad * Math.sin(phi) * Math.sin(theta));
+    camera.lookAt(cx, 0.5, cz);
+  }
+  place();
+  const el = renderer.domElement;
+  el.style.cursor = "grab";
+  el.style.touchAction = "none";
+  let drag = false,
+    moved = 0,
+    px = 0,
+    py = 0;
+  el.addEventListener("pointerdown", (e) => {
+    drag = true;
+    moved = 0;
+    px = e.clientX;
+    py = e.clientY;
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - px,
+      dy = e.clientY - py;
+    moved += Math.abs(dx) + Math.abs(dy);
+    theta -= dx * 0.01;
+    phi = Math.max(0.25, Math.min(1.35, phi - dy * 0.01));
+    px = e.clientX;
+    py = e.clientY;
+    place();
+  });
+  el.addEventListener("pointerup", (e) => {
+    drag = false;
+    if (moved < 6) {
+      const rect = el.getBoundingClientRect();
+      const mouse = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(mouse, camera);
+      const hit = ray.intersectObjects(clickable)[0];
+      if (hit) {
+        if (hit.object.userData.mainhall) onMainHall();
+        else if (hit.object.userData.wf) onEnter(hit.object.userData.wf as string);
+      }
+    }
+  });
+  el.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      rad = Math.max(10, Math.min(90, rad + Math.sign(e.deltaY) * 3));
+      place();
+    },
+    { passive: false },
+  );
+
+  let raf = 0,
+    alive = true;
+  (function loop(): void {
+    if (!alive) return;
+    const t = Date.now() * 0.001;
+    movers.forEach((m) => {
+      const nx = m.bx + Math.cos(t + m.ph) * 1.1,
+        nz = m.bz + Math.sin(t * 0.8 + m.ph) * 1.1;
+      const vx = nx - m.wk.position.x,
+        vz = nz - m.wk.position.z;
+      m.wk.position.x = nx;
+      m.wk.position.z = nz;
+      if (vx || vz) m.wk.rotation.y = Math.atan2(vx, vz);
+      walk(m.wk, t * 7 + m.ph, true);
+    });
+    const dayT = (Math.sin(t * 0.07) + 1) / 2,
+      ang = t * 0.07;
+    dl.intensity = 0.35 + dayT * 0.6;
+    sun.position.set(cx + Math.cos(ang) * gsz * 0.5, 5 + dayT * gsz * 0.45, cz + Math.sin(ang) * gsz * 0.5);
+    dl.position.copy(sun.position);
+    sun.material.color.setHex(dayT > 0.45 ? 0xffe08a : 0xff8c54);
+    renderer.render(scene, camera);
+    raf = requestAnimationFrame(loop);
+  })();
+  function onResize(): void {
+    const W = mount.clientWidth || 800,
+      H = mount.clientHeight || 480;
+    camera.aspect = W / H;
+    camera.updateProjectionMatrix();
+    renderer.setSize(W, H);
+  }
+  window.addEventListener("resize", onResize);
+  return {
+    resetView() {
+      theta = -0.8;
+      phi = 0.82;
+      rad = Math.max(gsz * 0.75, 22);
+      place();
+    },
+    dispose() {
+      alive = false;
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+      renderer.dispose();
+      if (el.parentNode) el.parentNode.removeChild(el);
+    },
+  };
+}

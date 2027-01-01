@@ -1,0 +1,30 @@
+# user state + run artifacts from before the data dir (~/.ai-fact) — not part of the project
+/config.json
+/runs/
+/logs/
+/runs.jsonl
+/index.db
+# data mined from your own Claude Code sessions: never push it
+/playbooks/
+# the page's build output: built from web/, shipped in the wheel
+src/ai_fact/static/
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+node_modules/
+*.log
+*.err
+.DS_Store
+# Playwright's reports and traces
+web/playwright-report/
+web/test-results/

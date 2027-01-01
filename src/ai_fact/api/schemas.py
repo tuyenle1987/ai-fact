@@ -1,0 +1,198 @@
+"""Pydantic models for every request and response body of the HTTP API.
+
+A response carries exactly the keys the old server sent: routes drop the fields a service left unset, and a
+record another module writes to its JSON files (a proposal, a progress line) keeps every key it carries.
+"""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+
+class Record(BaseModel):
+    """A record another module writes: the fields below, and any others it carries."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+# ---------- shared ----------
+
+
+class Error(BaseModel):
+    """A refusal or a failure: the server's own (400, 403, 404, 500, 501), or a 200 the page shows as an error."""
+
+    error: str
+
+
+class Ok(BaseModel):
+    ok: Literal[True]
+
+
+class Refused(BaseModel):
+    """A request the server understood and turned down; the page shows the error."""
+
+    ok: Literal[False]
+    error: str
+
+
+# ---------- state ----------
+
+
+class State(RootModel[Any]):
+    """The page's whole saved state: stored and returned exactly as the page sent it."""
+
+
+# ---------- install ----------
+
+
+class Installed(BaseModel):
+    ok: Literal[True]
+    slug: str
+    written: list[str]
+    schedule: str | None = Field(default=None, description="only when a launchd plist was written")
+
+
+# ---------- runs ----------
+
+
+class RunStarted(BaseModel):
+    ok: Literal[True]
+    started: str
+    key: str
+
+
+class RunHistory(RootModel[list[Any]]):
+    """Every line of runs.jsonl that is JSON, as written: the runner's {slug, key, status, at, kind} records
+    and whatever an agent appended (a workflow's skill asks it for {ticket, workflow, status, pr, at})."""
+
+
+class RunLog(BaseModel):
+    slug: str
+    log: str
+    running: bool | None = Field(description="null when the log has no run marker to tell by")
+
+
+class ProgressBoard(RootModel[dict[str, dict[str, Any]]]):
+    """Keyed by "<slug>::<key>": the latest line reported for that ticket, as written ({slug, key, step, who,
+    status, at} from `ai-fact progress`, more from a team meeting). The step may be a number or text."""
+
+
+# ---------- playbooks ----------
+
+
+class DraftRow(BaseModel):
+    slug: str
+    stuck: str
+    seen: int
+    sessions: int
+    status: str
+    passed: int = Field(alias="pass")
+    total: int
+    patched: bool | None
+    created: str
+    uses: int
+
+
+class Term(Record):
+    id: str | None = None
+    term: str | None = None
+    means: str | None = None
+    status: str | None = None
+
+
+class Proposal(Record):
+    id: str
+    action: str
+    targets: list[str]
+    status: str
+    reason: str | None = None
+
+
+class LastJobs(BaseModel):
+    discover: dict[str, Any] | None
+    prune: dict[str, Any] | None
+
+
+class Skill(BaseModel):
+    slug: str
+    name: str
+    description: str
+
+
+class PlaybooksOverview(BaseModel):
+    drafts: list[DraftRow]
+    installed: list[DraftRow]
+    terms: list[Term]
+    glossary: list[Term]
+    proposals: list[Proposal]
+    last: LastJobs
+    schedule: dict[str, Literal["on", "written", "off"]]
+    skills: list[Skill]
+    running: bool
+
+
+class PlaybookView(BaseModel):
+    slug: str
+    skill: str
+    meta: dict[str, Any]
+    moments: list[dict[str, Any]]
+
+
+# ---------- memory ----------
+
+
+class Memory(BaseModel):
+    score: float | None
+    at: str
+    text: str
+    kind: str | None
+    meta: dict[str, Any]
+
+
+class Recall(BaseModel):
+    mode: str
+    agent: str
+    results: list[Memory]
+
+
+class Topic(BaseModel):
+    count: int
+    latest: str
+
+
+class Space(Topic):
+    topics: dict[str, Topic]
+
+
+class KnowledgeTree(BaseModel):
+    scope: str
+    spaces: dict[str, Space]
+
+
+class ReasonAnswer(BaseModel):
+    agent: str
+    answer: str
+    used: int
+
+
+# ---------- this machine ----------
+
+
+class Limits(BaseModel):
+    cores: int
+    memGB: int | None
+    maxAgents: int
+
+
+class Meter(BaseModel):
+    label: str
+    used: int
+    resets: str
+
+
+class Usage(Record):
+    """The last /usage reading, as usage.json keeps it: no meters until a read succeeds."""
+
+    meters: list[Meter] = Field(default_factory=list)
+    checked: float | None = None
+    tried: float | None = None

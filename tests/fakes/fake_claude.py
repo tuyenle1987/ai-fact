@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""A fake `claude` for tests and UI runs: answers every kind of call ai-fact makes, and records each one.
+
+FAKE_CLAUDE_MODE picks how it behaves:
+  (unset)  answer like Claude: a workflow step, meeting turn or question gets a short reply naming
+           its session ("... done. LOOKS GOOD"); a job with --json-schema gets an answer fit to its
+           schema (groups, cases, verdicts, proposals, the note-taker's changes); a job without one
+           gets a SKILL.md or a plan; a watcher run streams events and a result; /usage gets meters.
+  echo     print each argument on its own line, to check the exact flags of a call
+  fail     print "error: session gone" to stderr and exit 1
+FAKE_SLEEP         seconds a reply takes (default 6, so the page shows workers moving); tests use 0
+FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH
+FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd)
+"""
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+PLAYBOOK_WORKER = "You are an AI agent doing real work"
+SKILL_MD = "```\n---\nname: whatever\ndescription: Use when shipping a fix\n---\n## Steps\n1. Airflow\n```"
+PLAN = "1. trigger the Airflow DAG"
+USAGE_TEXT = (
+    "You are currently using your subscription to power your Claude Code usage\n\n"
+    "Current session: 17% used · 2h 7m of 5h · resets Dec 31 at 4:30am (UTC)\n"
+    "Current week (all models): 22% used · day 3 of 7 · resets Jan 4, 2027 at 10pm (UTC)\n"
+)
+NOTE_TAKER = {
+    "changes": [
+        {
+            "playbook": "read-the-run-log-first",
+            "description": "Use when a ticket run fails and the cause is not clear",
+            "rules": "- read the run log before the code\n- name the failing step in the ticket comment",
+            "reason": "triager and developer both found the cause in the run log",
+        }
+    ]
+}
+
+
+def flag(argv: list[str], name: str) -> str | None:
+    """The value after the last `name` in argv."""
+    idx = [i for i, a in enumerate(argv) if a == name]
+    return argv[idx[-1] + 1] if idx and idx[-1] + 1 < len(argv) else None
+
+
+def values(argv: list[str], name: str) -> list[str]:
+    return [argv[i + 1] for i, a in enumerate(argv) if a == name and i + 1 < len(argv)]
+
+
+def bump(counter: str) -> int:
+    """How many times this counter was bumped before, counting this call."""
+    d = Path(os.environ.get("FAKE_CLAUDE_STATE") or Path.cwd() / ".fake-claude")
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{counter}.count"
+    n = int(f.read_text()) + 1 if f.exists() else 1
+    f.write_text(str(n))
+    return n
+
+
+def answer(schema: dict[str, Any], prompt: str) -> dict[str, Any]:
+    """What the old in-process fakes answered, worked out from the prompt instead of a test's globals."""
+    need = set(schema.get("required") or [])
+    if "changes" in need:  # the note-taker after a team meeting
+        return NOTE_TAKER
+    if "groups" in need:  # discovery: every pushback is one recurring cause, the first question a one-off
+        found = re.findall(r"(?m)^\[([^\]]+)\] \S+ session \S+ \((corrected|asked)\)", prompt)
+        corrected = [i for i, kind in found if kind == "corrected"]
+        asked = [i for i, kind in found if kind == "asked"][:1]
+        return {
+            "groups": [
+                {"name": "Use Airflow not cron", "kind": "playbook", "stuck": "uses cron", "ids": corrected},
+                {"name": "One off", "kind": "playbook", "stuck": "seen once", "ids": asked},
+            ]
+        }
+    if "cases" in need:
+        return {"cases": [{"request": f"ship it {i}", "must": "trigger the Airflow DAG"} for i in range(4)]}
+    if "results" in need:  # the judge: the first verdict on case 1 fails, so a draft gets one patch
+        first = bump("verdicts") == 1
+        return {"results": [{"pass": not (first and i == 0), "why": "ok"} for i in range(prompt.count("\nCase "))]}
+    if "proposals" in need:  # pruning: delete each of ours, and one other skill the filter must drop
+        ours = re.findall(r"(?m)^### (\S+) \(used", prompt)
+        section = prompt.split("Other installed skills:", 1)[-1].split("\n\nPropose", 1)[0]
+        others = re.findall(r"(?m)^- ([^:\n]+):", section)
+        return {
+            "proposals": [{"action": "delete", "targets": [s], "reason": "unused"} for s in ours]
+            + [{"action": "delete", "targets": [o], "reason": "not ours"} for o in others[:1]]
+        }
+    return {}
+
+
+def emit(event: dict[str, Any]) -> None:
+    print(json.dumps(event), flush=True)
+
+
+def delta(d: dict[str, Any]) -> None:
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": d}})
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    mode = os.environ.get("FAKE_CLAUDE_MODE", "")
+    pause = float(os.environ.get("FAKE_SLEEP", "6"))
+    schema = flag(argv, "--json-schema")
+    out_format = flag(argv, "--output-format")
+    on_stdin = schema is not None or "--include-partial-messages" in argv or out_format == "json"
+    prompt = sys.stdin.read() if on_stdin and mode == "" else None
+    log = os.environ.get("FAKE_CLAUDE_LOG")
+    if log:
+        with open(log, "a") as f:
+            rec = {"argv": argv, "stdin": prompt, "cwd": os.getcwd(), "path": os.environ.get("PATH", "")}
+            f.write(json.dumps(rec) + "\n")
+
+    if mode == "echo":
+        for a in argv:
+            print(a)
+        return 0
+    if mode == "fail":
+        print("error: session gone", file=sys.stderr)
+        return 1
+
+    if schema is not None:  # discovery, pruning, the note-taker: Claude's stream format, one structured answer
+        time.sleep(min(pause, 1))
+        ans = answer(json.loads(schema), prompt or "")
+        delta({"type": "input_json_delta", "partial_json": json.dumps(ans)})
+        emit({"type": "result", "is_error": False, "total_cost_usd": 0, "structured_output": ans})
+        return 0
+    if "--include-partial-messages" in argv:  # a job's text answer: a plan, or a SKILL.md to clean up
+        text = PLAN if any(v.startswith(PLAYBOOK_WORKER) for v in values(argv, "--system-prompt")) else SKILL_MD
+        for ln in text.split("\n"):
+            delta({"type": "text_delta", "text": ln + "\n"})
+        emit({"type": "result", "is_error": False, "total_cost_usd": 0, "result": text})
+        return 0
+    if out_format == "json":  # Claude Code's /usage, read for the page's meters
+        emit(
+            {"type": "result", "is_error": False, "result": USAGE_TEXT if (prompt or "").strip() == "/usage" else "ok"}
+        )
+        return 0
+
+    last = argv[-1] if argv else ""
+    if out_format == "stream-json":  # a watcher run: what it did, step by step, then its report
+        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the sources."}]}})
+        emit(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]},
+            }
+        )
+        emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": "a.txt\nb.txt"}]}})
+        time.sleep(pause)
+        emit({"type": "result", "is_error": False, "result": f"fake report on: {last[:60]}"})
+        return 0
+
+    sid = flag(argv, "--session-id") if "--session-id" in argv else flag(argv, "--resume")
+    print(f"fake reply (session {sid or ''}) to: {last[:60]}", flush=True)
+    time.sleep(pause)
+    print("done. LOOKS GOOD")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

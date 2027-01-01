@@ -1,0 +1,204 @@
+"""Main Hall -> Playbooks: GET /api/playbooks and /api/playbooks/view, and the clicks on POST /api/playbooks/act."""
+
+import datetime
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ai_fact import paths
+from tests.conftest import HAND_MADE, Sandbox, script
+from tests.integration.api_client import page_client
+
+DRAFT = {
+    "name": "use-airflow",
+    "stuck": "uses cron instead of Airflow",
+    "ids": ["m1", "m2", "m9"],
+    "sessions": 2,
+    "tests": [{"pass": True}, {"pass": False}],
+    "patched": True,
+    "created": "2099-01-01T09:00:00",
+    "status": "ready",
+}
+ROW = {  # DRAFT as a row of the screen
+    "slug": "use-airflow",
+    "stuck": "uses cron instead of Airflow",
+    "seen": 3,
+    "sessions": 2,
+    "status": "ready",
+    "pass": 1,
+    "total": 2,
+    "patched": True,
+    "created": "2099-01-01T09:00:00",
+    "uses": 0,
+}
+NOT_SCHEDULED = {"playbook-miner": "off", "playbook-pruner": "off"}
+
+
+@pytest.fixture
+def api() -> Iterator[TestClient]:
+    with page_client() as client:
+        yield client
+
+
+def write(name: str, obj: Any) -> None:
+    paths.playbooks_dir().mkdir(parents=True, exist_ok=True)
+    (paths.playbooks_dir() / name).write_text(json.dumps(obj))
+
+
+def read(name: str) -> Any:
+    return json.loads((paths.playbooks_dir() / name).read_text())
+
+
+def draft_skill(slug: str, text: str) -> None:
+    f = paths.playbooks_dir() / "drafts" / slug / "SKILL.md"
+    f.parent.mkdir(parents=True)
+    f.write_text(text)
+
+
+# ---------- GET /api/playbooks ----------
+
+
+def test_before_discovery_has_run_the_screen_is_empty(api: TestClient) -> None:
+    assert api.get("/api/playbooks").json() == {
+        "drafts": [],
+        "installed": [],
+        "terms": [],
+        "glossary": [],
+        "proposals": [],
+        "last": {"discover": None, "prune": None},
+        "schedule": NOT_SCHEDULED,
+        "skills": [],
+        "running": False,
+    }
+
+
+def test_the_screen_shows_what_discovery_and_pruning_made(api: TestClient, hand_made: Path) -> None:
+    today = datetime.date.today().isoformat()
+    write(
+        "drafts.json",
+        {"use-airflow": DRAFT, "old-one": {**DRAFT, "status": "installed"}, "gone": {**DRAFT, "status": "discarded"}},
+    )
+    write("state.json", {"usage": {"old-one": [today, "2000-01-01"]}, "last_discover": {"at": "2099", "drafts": 1}})
+    terms = [
+        {"id": "t1", "term": "DAG", "means": "an Airflow job", "stuck": "asked", "ids": ["m3"], "status": "proposed"},
+        {"id": "t2", "term": "the board", "means": "the team's Jira board", "status": "added", "at": "2"},
+        {"id": "t3", "term": "zap", "status": "dropped"},
+    ]
+    write("terms.json", terms)
+    proposals = [
+        {"id": "1-0", "action": "delete", "targets": ["old-one"], "reason": "unused", "status": "open", "at": "1"},
+        {"id": "1-1", "action": "merge", "targets": ["a", "b"], "reason": "same", "status": "dismissed", "at": "1"},
+        {"id": "2-w", "action": "learn", "targets": ["fix"], "new": True, "talk": [["dev", "hi"]], "status": "open"},
+    ]
+    write("proposals.json", proposals)
+    assert api.get("/api/playbooks").json() == {
+        "drafts": [ROW],
+        "installed": [{**ROW, "slug": "old-one", "status": "installed", "uses": 1}],  # used once in 30 days
+        "terms": [terms[0]],
+        "glossary": [terms[1]],
+        "proposals": [proposals[0], proposals[2]],  # every field a proposal carries
+        "last": {"discover": {"at": "2099", "drafts": 1}, "prune": None},
+        "schedule": NOT_SCHEDULED,
+        "skills": [{"slug": "hand-made", "name": "hand-made", "description": "mine"}],
+        "running": False,
+    }
+
+
+def test_a_schedule_is_on_only_when_launchd_has_it_loaded(api: TestClient, sandbox: Sandbox) -> None:
+    agents = sandbox.home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    for job in NOT_SCHEDULED:
+        (agents / f"com.local.{job}.plist").write_text("<plist/>")
+    assert api.get("/api/playbooks").json()["schedule"] == {"playbook-miner": "written", "playbook-pruner": "written"}
+    script(sandbox.bin / "launchctl", f'echo "$@" >> "{sandbox.launchctl_log}"\n[ "$2" = com.local.playbook-miner ]')
+    assert api.get("/api/playbooks").json()["schedule"] == {"playbook-miner": "on", "playbook-pruner": "written"}
+    asked = sandbox.launchctl_log.read_text().splitlines()[-2:]
+    assert asked == ["list com.local.playbook-miner", "list com.local.playbook-pruner"]  # it only asks
+
+
+def test_the_screen_knows_when_discovery_or_pruning_is_running(api: TestClient, sandbox: Sandbox) -> None:
+    (sandbox.data / "logs").mkdir(parents=True)
+    (sandbox.data / "logs" / "playbook-pruner.log").write_text(
+        f"=== run playbook-pruner - 2099 pid={os.getpid()} ===\n"
+    )
+    assert api.get("/api/playbooks").json()["running"] is True
+
+
+# ---------- GET /api/playbooks/view ----------
+
+
+def test_a_draft_shows_its_skill_and_the_moments_it_came_from(api: TestClient) -> None:
+    write("drafts.json", {"use-airflow": DRAFT})
+    moments = [{"id": "m1", "text": "use airflow"}, {"id": "m2", "text": "not cron", "who": "a1"}, {"id": "m5"}]
+    write("moments.json", moments)
+    draft_skill("use-airflow", "---\nname: use-airflow\n---\nTrigger the DAG.\n")
+    assert api.get("/api/playbooks/view?slug=use-airflow").json() == {
+        "slug": "use-airflow",
+        "skill": "---\nname: use-airflow\n---\nTrigger the DAG.\n",
+        "meta": DRAFT,
+        "moments": moments[:2],  # m9 is no longer kept: left out
+    }
+
+
+def test_an_installed_playbook_shows_the_skill_claude_code_loads(api: TestClient, sandbox: Sandbox) -> None:
+    write("drafts.json", {"use-airflow": {**DRAFT, "status": "installed"}})
+    draft_skill("use-airflow", "the draft")
+    skill = sandbox.home / ".claude" / "skills" / "use-airflow" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("installed, with learned rules")
+    assert api.get("/api/playbooks/view?slug=use-airflow").json()["skill"] == "installed, with learned rules"
+
+
+def test_an_unknown_playbook_and_a_slug_that_tries_to_leave_the_folder(api: TestClient) -> None:
+    write("drafts.json", {"use-airflow": DRAFT})
+    assert api.get("/api/playbooks/view?slug=nope").json() == {"error": "no such playbook"}
+    assert api.get("/api/playbooks/view").json() == {"error": "no such playbook"}
+    assert api.get("/api/playbooks/view?slug=../Use-Airflow").json()["slug"] == "use-airflow"  # cut to its name
+    assert api.get("/api/playbooks/viewer?slug=use-airflow").json()["slug"] == "use-airflow"  # startswith, as before
+
+
+# ---------- POST /api/playbooks/act ----------
+
+
+def test_installing_a_draft_puts_it_where_claude_code_loads_skills(api: TestClient, sandbox: Sandbox) -> None:
+    write("drafts.json", {"use-airflow": DRAFT})
+    draft_skill("use-airflow", "the draft")
+    assert api.post("/api/playbooks/act", json={"action": "install", "id": "use-airflow"}).json() == {"ok": True}
+    assert (sandbox.home / ".claude" / "skills" / "use-airflow" / "SKILL.md").read_text() == "the draft"
+    assert read("drafts.json")["use-airflow"]["status"] == "installed"
+    again = api.post("/api/playbooks/act", json={"action": "install", "id": "use-airflow"}).json()
+    assert again == {"ok": False, "error": "no such draft"}
+
+
+def test_a_draft_never_lands_on_a_skill_made_by_hand(api: TestClient, hand_made: Path) -> None:
+    write("drafts.json", {"hand-made": DRAFT})
+    draft_skill("hand-made", "the draft")
+    r = api.post("/api/playbooks/act", json={"action": "install", "id": "hand-made"}).json()
+    assert r == {"ok": False, "error": "~/.claude/skills/hand-made/ already holds a skill made outside this app"}
+    assert hand_made.read_text() == HAND_MADE
+
+
+@pytest.mark.parametrize(
+    ("body", "answer"),
+    [
+        ({"action": "discard", "id": "use-airflow"}, {"ok": True}),
+        ({"action": "dismiss", "id": "1-0"}, {"ok": True}),
+        ({"action": "add-term", "id": "t9"}, {"ok": False, "error": "no such term"}),
+        ({"action": "apply", "id": "9-9"}, {"ok": False, "error": "no such proposal"}),
+        ({"action": "zap", "id": "use-airflow"}, {"ok": False, "error": "unknown action zap"}),
+        ({}, {"ok": False, "error": "unknown action "}),
+    ],
+)
+def test_each_click_is_answered_ok_or_with_its_reason(api: TestClient, body: dict[str, str], answer: Any) -> None:
+    write("drafts.json", {"use-airflow": DRAFT})
+    write("proposals.json", [{"id": "1-0", "action": "delete", "targets": ["x"], "reason": "unused", "status": "open"}])
+    assert api.post("/api/playbooks/act", json=body).json() == answer
+    statuses = (read("drafts.json")["use-airflow"]["status"], read("proposals.json")[0]["status"])
+    assert statuses == {"discard": ("discarded", "open"), "dismiss": ("ready", "dismissed")}.get(
+        body.get("action", ""), ("ready", "open")
+    )

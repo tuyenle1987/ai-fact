@@ -1,0 +1,117 @@
+[project]
+name = "ai-fact"
+version = "0.1.0"
+description = "Turn Claude Code into scheduled watchers, agents and workflows, with a 3D page."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX",
+]
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "pydantic>=2.7",
+  "typer>=0.27",  # the lowest that passes the suite with today's Click: CI checks every floor
+]
+
+[project.optional-dependencies]
+# semantic agent memory: a small local embedder, nothing leaves the machine
+vector = ["model2vec>=0.4"]
+
+[project.scripts]
+ai-fact = "ai_fact.cli:app"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "httpx>=0.27",
+  "ruff>=0.15",
+  "mypy>=1.15",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+# static/ is the page's build output: gitignored, so hatch would skip it without `artifacts`
+[tool.hatch.build]
+artifacts = ["src/ai_fact/static/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_fact"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/ai_fact", "tests", "docs", "README.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E",    # pycodestyle errors
+  "W",    # pycodestyle warnings
+  "F",    # pyflakes
+  "I",    # isort
+  "B",    # bugbear
+  "UP",   # pyupgrade
+  "C4",   # comprehensions
+  "SIM",  # simplify
+  "PIE",  # misc lints
+  "PT",   # pytest style
+  "RUF",  # ruff-specific
+]
+# the formatter owns line length; long prompts and messages stay on one line on purpose
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# the connectors' --selfcheck asserts are a command's output, not pytest tests
+"src/**" = ["PT"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ai_fact"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+mypy_path = "src"
+strict = true
+warn_unreachable = true
+
+# optional embedders memory.py tries in turn; none is required to run
+[[tool.mypy.overrides]]
+module = ["model2vec", "model2vec.*", "fastembed", "fastembed.*", "sentence_transformers", "sentence_transformers.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+markers = [
+  "unit: fast, in-process tests of one module",
+  "integration: tests across modules, subprocesses or the HTTP API",
+]
+xfail_strict = true
+
+[tool.coverage.run]
+source = ["ai_fact"]
+branch = true
+# the CLI tests run `python -m ai_fact` in subprocesses; count those lines too
+patch = ["subprocess"]
+
+[tool.coverage.report]
+# just under the level reached (99.6% on macOS, 99.56% in a Linux container run as root):
+# CI's pytest --cov fails below it
+fail_under = 99.5
+show_missing = true
+skip_covered = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "if __name__ == .__main__.:",
+]

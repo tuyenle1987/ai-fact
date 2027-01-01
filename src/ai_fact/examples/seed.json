@@ -1,0 +1,367 @@
+{
+  "scripts": "ai-fact connector",
+  "trackerBase": "",
+  "timeZone": "",
+  "tasks": [],
+  "playbooks": [
+    {
+      "id": "pb-support",
+      "name": "Support triage",
+      "desc": "Daily read of the support escalation channel, verdict per post",
+      "sources": [
+        {
+          "type": "slack",
+          "target": "#support-escalations",
+          "index": "new escalation posts since the last run"
+        },
+        {
+          "type": "mysql",
+          "target": "orders / accounts rows",
+          "index": "the order + account for a flagged customer"
+        },
+        {
+          "type": "postgres",
+          "target": "subscriptions",
+          "index": "the customer's subscription + items"
+        },
+        {
+          "type": "temporal",
+          "target": "order workflows",
+          "index": "the customer's workflow runs"
+        },
+        {
+          "type": "newrelic",
+          "target": "the app's alert policies",
+          "index": "related alert fires in the window"
+        }
+      ],
+      "spec": "Read the new support posts since the last run. For each one, decide real bug / known / not a bug / needs info, backed by the data. Write a short report grouped by verdict. Never post anything.",
+      "freq": "daily",
+      "time": "09:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    },
+    {
+      "id": "pb-tickets",
+      "name": "My ticket queue",
+      "desc": "Index my open Jira tickets + recent comments for context",
+      "sources": [
+        {
+          "type": "jira",
+          "target": "assignee = currentUser() AND status in (\"To Do\",\"In Progress\") ORDER BY updated DESC",
+          "index": "open tickets + their latest comments"
+        }
+      ],
+      "spec": "Index my open tickets and their recent comments so an agent starts a ticket already in context. Flag anything blocked or waiting on me.",
+      "freq": "daily",
+      "time": "08:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    },
+    {
+      "id": "pb-pr",
+      "name": "PR portfolio",
+      "desc": "My open PRs, review state and CI",
+      "sources": [
+        {
+          "type": "git",
+          "target": "owner/repo",
+          "index": "my open PRs + branch state"
+        }
+      ],
+      "spec": "List my open PRs, their review state and CI. Flag any with new reviewer comments or red CI so the PR sweep workflow can pick them up.",
+      "freq": "hourly",
+      "time": "09:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    },
+    {
+      "id": "pb-prod",
+      "name": "Prod pulse",
+      "desc": "New alert fires + today's key numbers",
+      "sources": [
+        {
+          "type": "newrelic",
+          "target": "the app's alert policies",
+          "index": "new alert fires + error rates in the window"
+        }
+      ],
+      "spec": "Index new alert fires and today's key numbers (orders, sign-ups, failed payments). Flag anything that needs a human.",
+      "freq": "hourly",
+      "time": "09:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    },
+    {
+      "id": "pb-lessons",
+      "name": "Lessons",
+      "desc": "Mine recent sessions for durable lessons",
+      "sources": [
+        {
+          "type": "git",
+          "target": "session transcripts",
+          "index": "recurring mistakes + their fixes"
+        }
+      ],
+      "spec": "Mine recent sessions for durable lessons (a recurring mistake + its fix, or a hard rule) and write each one down where the team will see it. Only keep what recurred or is safety-critical.",
+      "freq": "daily",
+      "time": "09:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    },
+    {
+      "id": "pb-postmerge",
+      "name": "Post-merge monitor",
+      "desc": "Watch prod after a PR merges — error rate, latency, new alerts on the changed service",
+      "sources": [
+        {
+          "type": "git",
+          "target": "owner/repo",
+          "index": "PRs merged in the last 48h + the service each touched"
+        },
+        {
+          "type": "newrelic",
+          "target": "error rate + p95 latency per service",
+          "index": "spikes vs the pre-deploy baseline"
+        },
+        {
+          "type": "jira",
+          "target": "the ticket linked to each merged PR",
+          "index": "so a regression can be flagged on it"
+        }
+      ],
+      "spec": "For each PR merged in the last 48h, find the service it changed, then compare New Relic error rate and p95 latency after its deploy against the day before, and check for any new alert fires since the deploy. Flag each regression with the service, PR, metric and delta, and name the linked ticket. Read-only — surface it; never post unless asked.",
+      "freq": "hourly",
+      "time": "09:00",
+      "dow": 1,
+      "output": "~/.ai-fact/logs"
+    }
+  ],
+  "agents": [
+    {
+      "id": "ag-triager",
+      "name": "triager",
+      "effort": "medium",
+      "persona": "You triage a ticket. Read it, pin the exact service and time window, and decide the lane: bug, feature, data, or incident. Gate first — is it already built, already decided against, or not real? If so, STOP and report. Read-only.",
+      "model": "opus",
+      "playbookIds": [
+        "pb-tickets",
+        "pb-support"
+      ]
+    },
+    {
+      "id": "ag-dev",
+      "name": "developer",
+      "effort": "high",
+      "persona": "You implement the change. The smallest fix that solves it, with a failing test first. Open a draft PR. Match the repo's style; touch only what you must.",
+      "model": "opus",
+      "playbookIds": []
+    },
+    {
+      "id": "ag-reviewer",
+      "name": "code reviewer",
+      "effort": "high",
+      "persona": "You review the diff for what breaks in prod, what is hard to reverse, and what the author missed. Can you demonstrate the blast radius? List the must-fix issues plainly, or say LOOKS GOOD if there are none.",
+      "model": "opus",
+      "playbookIds": []
+    },
+    {
+      "id": "ag-validator",
+      "name": "validator",
+      "effort": "medium",
+      "persona": "You prove the change works end-to-end. Revert test, run the gates, check prod after deploy. Say plainly what ran and what did not.",
+      "model": "opus",
+      "playbookIds": []
+    },
+    {
+      "id": "ag-investigator",
+      "name": "investigator",
+      "effort": "max",
+      "persona": "You investigate read-only. Reproduce bugs, trace root cause from logs and data, pin the blast radius against ground truth. Never write anything.",
+      "model": "opus",
+      "playbookIds": [
+        "pb-prod",
+        "pb-support"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "wf-bug",
+      "name": "Tackle a bug ticket",
+      "desc": "triage, reproduce, fix, review-loop, validate, human merge",
+      "trigger": "jira",
+      "jql": "assignee = currentUser() AND status = \"To Do\" AND labels = agent",
+      "steps": [
+        {
+          "who": "ag-triager",
+          "do": "Read the ticket. Pin the service + time window. Gate: already built, decided against, or not real? If so STOP and report."
+        },
+        {
+          "who": "ag-investigator",
+          "do": "Reproduce the bug or trace the root cause from logs/data. Read-only."
+        },
+        {
+          "who": "ag-dev",
+          "do": "Write a failing test, then the smallest fix. Open a draft PR."
+        },
+        {
+          "who": "ag-reviewer",
+          "do": "Review the PR diff. List the must-fix issues, or say LOOKS GOOD."
+        },
+        {
+          "who": "ag-dev",
+          "do": "Address the must-fix issues and push."
+        },
+        {
+          "who": "ag-validator",
+          "do": "Validate end-to-end: revert test, run the gates. Prove it works."
+        },
+        {
+          "who": "human",
+          "do": "Merge the PR."
+        },
+        {
+          "who": "ag-dev",
+          "do": "Verify in prod, then draft the ticket close."
+        }
+      ],
+      "loop": {
+        "from": "4",
+        "to": "5",
+        "until": "the reviewer says LOOKS GOOD",
+        "max": "3"
+      },
+      "transition": ""
+    },
+    {
+      "id": "wf-feature",
+      "name": "Feature ticket",
+      "desc": "triage, human design gate, build, review-loop, validate, merge",
+      "trigger": "manual",
+      "jql": "assignee = currentUser() AND status = \"To Do\" AND labels = agent",
+      "steps": [
+        {
+          "who": "ag-triager",
+          "do": "Read the ticket. Restate the ask and pin what it touches. Gate: already built or decided against?"
+        },
+        {
+          "who": "human",
+          "do": "Approve the approach before any code."
+        },
+        {
+          "who": "ag-dev",
+          "do": "Build it, smallest change + tests. Open a draft PR."
+        },
+        {
+          "who": "ag-reviewer",
+          "do": "Review the PR diff. Must-fix list, or LOOKS GOOD."
+        },
+        {
+          "who": "ag-dev",
+          "do": "Address the must-fix issues and push."
+        },
+        {
+          "who": "ag-validator",
+          "do": "Validate end-to-end against the acceptance criteria."
+        },
+        {
+          "who": "human",
+          "do": "Merge the PR."
+        }
+      ],
+      "loop": {
+        "from": "4",
+        "to": "5",
+        "until": "the reviewer says LOOKS GOOD",
+        "max": "3"
+      },
+      "transition": ""
+    },
+    {
+      "id": "wf-support",
+      "name": "Support escalation triage",
+      "desc": "classify a support post, investigate, draft a reply for you",
+      "trigger": "manual",
+      "jql": "assignee = currentUser() AND status = \"To Do\" AND labels = agent",
+      "steps": [
+        {
+          "who": "ag-investigator",
+          "do": "Read the support post. Classify: real bug / not a bug / other team / needs info."
+        },
+        {
+          "who": "ag-investigator",
+          "do": "If it is actionable, dig into the data read-only and write the verdict with evidence."
+        },
+        {
+          "who": "human",
+          "do": "Review the draft reply before anything is posted."
+        }
+      ],
+      "loop": {
+        "from": "",
+        "to": "",
+        "until": "",
+        "max": ""
+      },
+      "transition": ""
+    },
+    {
+      "id": "wf-prsweep",
+      "name": "PR sweep loop",
+      "desc": "address new review comments + red CI, re-check, loop, human merge",
+      "trigger": "manual",
+      "jql": "assignee = currentUser() AND status = \"To Do\" AND labels = agent",
+      "steps": [
+        {
+          "who": "ag-dev",
+          "do": "Pull my open PRs with new review comments or red CI. Address the comments, fix CI, push."
+        },
+        {
+          "who": "ag-reviewer",
+          "do": "Re-check the changed PRs. LOOKS GOOD, or list what is left."
+        },
+        {
+          "who": "human",
+          "do": "Merge the ready PRs."
+        }
+      ],
+      "loop": {
+        "from": "1",
+        "to": "2",
+        "until": "no new review comments and CI is green",
+        "max": "3"
+      },
+      "transition": ""
+    },
+    {
+      "id": "wf-incident",
+      "name": "Alert / incident",
+      "desc": "triage an alert, human mitigation decision, root-cause",
+      "trigger": "manual",
+      "jql": "assignee = currentUser() AND status = \"To Do\" AND labels = agent",
+      "steps": [
+        {
+          "who": "ag-investigator",
+          "do": "Triage the alert. Pin the blast radius read-only. Is it real and ongoing?"
+        },
+        {
+          "who": "human",
+          "do": "Decide mitigation / revert."
+        },
+        {
+          "who": "ag-investigator",
+          "do": "Root-cause it against ground truth and draft the incident notes."
+        }
+      ],
+      "loop": {
+        "from": "",
+        "to": "",
+        "until": "",
+        "max": ""
+      },
+      "transition": ""
+    }
+  ],
+  "skills": []
+}

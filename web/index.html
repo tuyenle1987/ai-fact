@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-fact</title>
+</head>
+<body>
+<div class="layout">
+  <main id="main"></main>
+</div>
+<div class="toast" id="toast"></div>
+<div id="run-dock" style="display:none;position:fixed;right:16px;bottom:16px;z-index:30;width:min(560px,calc(100vw - 32px));background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px #0004">
+  <div id="rd-bar" title="click to fold or unfold the log" style="display:flex;gap:8px;align-items:center;padding:8px 10px;cursor:pointer"><b id="rd-st" style="flex:1;font-size:13px"></b><button class="btn sm" id="rd-x" style="display:none">✕</button></div>
+  <pre id="rd-log" class="runlog" style="max-height:45vh;margin:0 10px 10px;overflow:auto"></pre>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
