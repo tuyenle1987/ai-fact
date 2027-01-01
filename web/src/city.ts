@@ -21,6 +21,8 @@ export function city3d(
   onEnter: (wfId: string) => void,
   onMainHall: () => void,
   onAdvisor: () => void,
+  onAgent: (agentId: string) => void,
+  onAssign: (agentId: string, wfId: string) => void,
 ): CityApi {
   const wfs = state.workflows;
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme:dark)").matches;
@@ -68,7 +70,10 @@ export function city3d(
 
   const PAL = [0x3b6fe0, 0x1e7b4f, 0x9a6200, 0x7a3fb0, 0x1f8a9b];
   const clickable: THREE.Object3D[] = [],
-    movers: Mover[] = [];
+    movers: Mover[] = [],
+    free: Mover[] = [], // the agents that run no step: they walk about and can be dragged
+    standing: THREE.Group[] = [];
+  const shirt = (id: string | undefined): number => PAL[Math.max(0, state.agents.findIndex((a) => a.id === id)) % PAL.length];
   function label(text: string): THREE.Sprite {
     const c = document.createElement("canvas");
     c.width = 256;
@@ -90,8 +95,7 @@ export function city3d(
       z = Math.floor(i / cols) * GAP;
     const steps = wfSteps(w).filter((s) => s.do).length,
       h = 1.6 + steps * 0.5;
-    const ag = wfAgentIds(w)[0],
-      col = PAL[Math.max(0, state.agents.findIndex((a) => a.id === ag)) % PAL.length];
+    const col = shirt(wfAgentIds(w)[0]);
     const b = new THREE.Mesh(new THREE.BoxGeometry(3, h, 3), new THREE.MeshStandardMaterial({ color: col }));
     b.position.set(x, h / 2, z);
     b.userData.wf = w.id;
@@ -121,10 +125,16 @@ export function city3d(
     const lab = label(w.name || "workflow");
     lab.position.set(x, h + 1.2, z);
     scene.add(lab);
-    const wk = person(col, agentOf(wfAgentIds(w)[0])?.effort);
-    wk.position.set(x + 2.2, 0, z + 2.2);
-    scene.add(wk);
-    movers.push({ wk, bx: x + 2.2, bz: z + 2.2, ph: i * 1.7 });
+    // its agents stand in a row on the side the camera starts on: an agent works where it runs a step
+    const crew = wfAgentIds(w);
+    crew.forEach((id, k) => {
+      const ag = person(shirt(id), agentOf(id)?.effort);
+      ag.position.set(x + (k - (crew.length - 1) / 2) * 0.8, 0, z - 2.3);
+      ag.userData.agent = id;
+      scene.add(ag);
+      clickable.push(ag);
+      standing.push(ag);
+    });
   });
 
   const roadMat = new THREE.MeshStandardMaterial({ color: dark ? 0x2b2f34 : 0x717680 });
@@ -165,14 +175,21 @@ export function city3d(
   const advLab = label("🧭 Advisor");
   advLab.position.set(cx + 2.6, 2.75, -GAP + 2.2);
   scene.add(advLab);
-  for (let j = 0; j < Math.min(6, wfs.length + 2); j++) {
-    const pe = person(PAL[j % PAL.length], state.agents[j]?.effort);
-    const bx = cx + (Math.random() * 2 - 1) * gsz * 0.3,
-      bz = cz + (Math.random() * 2 - 1) * gsz * 0.3;
-    pe.position.set(bx, 0, bz);
-    scene.add(pe);
-    movers.push({ wk: pe, bx, bz, ph: j * 2.1 });
-  }
+  const busy = new Set(wfs.flatMap((w) => wfAgentIds(w)));
+  state.agents
+    .filter((a) => !busy.has(a.id))
+    .forEach((a, j) => {
+      const pe = person(shirt(a.id), a.effort);
+      const bx = cx + (Math.random() * 2 - 1) * gsz * 0.3,
+        bz = cz + (Math.random() * 2 - 1) * gsz * 0.3;
+      pe.position.set(bx, 0, bz);
+      pe.userData.agent = a.id;
+      scene.add(pe);
+      clickable.push(pe);
+      const m = { wk: pe, bx, bz, ph: j * 2.1 };
+      movers.push(m);
+      free.push(m);
+    });
   for (let j = 0; j < Math.max(5, cols * rows + 2); j++) {
     const tx = cx + (Math.random() * 2 - 1) * gsz * 0.44,
       tz = cz + (Math.random() * 2 - 1) * gsz * 0.44;
@@ -194,19 +211,36 @@ export function city3d(
     camera.lookAt(cx, 0.5, cz);
   }
   place();
-  advisor.rotation.y = Math.atan2(camera.position.x - advisor.position.x, camera.position.z - advisor.position.z);
+  [advisor, ...standing].forEach((g) => (g.rotation.y = Math.atan2(camera.position.x - g.position.x, camera.position.z - g.position.z)));
   const el = renderer.domElement;
   el.style.cursor = "grab";
   el.style.touchAction = "none";
+  const GROUND = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  function rayAt(e: MouseEvent): THREE.Raycaster {
+    const rect = el.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), camera);
+    return ray;
+  }
+  /** The flagged thing the ray hits first among objs. Recursive: a figure is a group, so a ray hits one of its
+   * parts, and the flag is on the group. */
+  function flagged(ray: THREE.Raycaster, objs: THREE.Object3D[]): THREE.Object3D | null {
+    let o: THREE.Object3D | null = ray.intersectObjects(objs, true)[0]?.object ?? null;
+    while (o && !o.userData.advisor && !o.userData.mainhall && !o.userData.wf && !o.userData.agent) o = o.parent;
+    return o;
+  }
   let drag = false,
     moved = 0,
     px = 0,
-    py = 0;
+    py = 0,
+    carried: Mover | null = null; // a free agent a press landed on: the drag moves it, not the camera
   el.addEventListener("pointerdown", (e) => {
     drag = true;
     moved = 0;
     px = e.clientX;
     py = e.clientY;
+    const who = free.length ? flagged(rayAt(e), free.map((m) => m.wk)) : null;
+    carried = free.find((m) => m.wk === who) ?? null;
     el.setPointerCapture(e.pointerId);
   });
   el.addEventListener("pointermove", (e) => {
@@ -214,27 +248,38 @@ export function city3d(
     const dx = e.clientX - px,
       dy = e.clientY - py;
     moved += Math.abs(dx) + Math.abs(dy);
-    theta -= dx * 0.01;
-    phi = Math.max(0.25, Math.min(1.35, phi - dy * 0.01));
     px = e.clientX;
     py = e.clientY;
+    if (carried) {
+      const at = rayAt(e).ray.intersectPlane(GROUND, new THREE.Vector3());
+      if (at) carried.wk.position.set(at.x, 0.6, at.z); // held up off the ground
+      return;
+    }
+    theta -= dx * 0.01;
+    phi = Math.max(0.25, Math.min(1.35, phi - dy * 0.01));
     place();
   });
   el.addEventListener("pointerup", (e) => {
     drag = false;
-    if (moved < 6) {
-      const rect = el.getBoundingClientRect();
-      const mouse = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-      const ray = new THREE.Raycaster();
-      ray.setFromCamera(mouse, camera);
-      // recursive: the advisor is a group, so a ray hits one of its parts; its flag is on the group
-      const hit = ray.intersectObjects(clickable, true)[0];
-      let o: THREE.Object3D | null = hit ? hit.object : null;
-      while (o && !o.userData.advisor && !o.userData.mainhall && !o.userData.wf) o = o.parent;
-      if (o?.userData.advisor) onAdvisor();
-      else if (o?.userData.mainhall) onMainHall();
-      else if (o?.userData.wf) onEnter(o.userData.wf as string);
+    const held = carried;
+    carried = null;
+    if (held && moved >= 6) {
+      held.wk.position.y = 0;
+      const b = flagged(rayAt(e), clickable.filter((o) => o.userData.wf));
+      if (b) {
+        onAssign(held.wk.userData.agent as string, b.userData.wf as string); // it walks where it was until it takes a step
+        return;
+      }
+      held.bx = held.wk.position.x; // put down anywhere else, it walks about from there
+      held.bz = held.wk.position.z;
+      return;
     }
+    if (moved >= 6) return;
+    const o = flagged(rayAt(e), clickable);
+    if (o?.userData.advisor) onAdvisor();
+    else if (o?.userData.agent) onAgent(o.userData.agent as string);
+    else if (o?.userData.mainhall) onMainHall();
+    else if (o?.userData.wf) onEnter(o.userData.wf as string);
   });
   el.addEventListener(
     "wheel",
@@ -252,6 +297,7 @@ export function city3d(
     if (!alive) return;
     const t = Date.now() * 0.001;
     movers.forEach((m) => {
+      if (m === carried) return; // the drag places it
       const nx = m.bx + Math.cos(t + m.ph) * 1.1,
         nz = m.bz + Math.sin(t * 0.8 + m.ph) * 1.1;
       const vx = nx - m.wk.position.x,

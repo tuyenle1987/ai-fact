@@ -107,22 +107,22 @@ test("clicking a building opens its line; Play walks the steps and live mode rea
 
 test("a first visit opens the advisor by itself: it checks Claude Code and the sign-in, says All set, and chats", async ({ page }) => {
   await page.goto("/");
-  const steps = page.locator("#adv-steps");
-  await expect(page.locator("#city-form-card")).toContainText("🧭 Advisor");
+  const steps = page.locator("#chat-top");
+  await expect(page.locator("#chat-who")).toHaveValue("advisor"); // the one chat box, open to the advisor
   await expect(steps).toContainText("All set. Ask me anything, or start the setup guide.");
   await expect(steps).toHaveText(/^Checking your Mac…\s*✓ Claude Code 2\.1\.0\s*✓ Signed in to Claude\s*All set\./); // the fake claude
   await page.click("#adv-guide");
-  await expect(page.locator("#adv-msgs")).toContainText("fake reply (session "); // a Claude Code session of its own
-  await expect(page.locator("#adv-send")).toBeEnabled();
+  await expect(page.locator("#chat-msgs")).toContainText("fake reply (session "); // a Claude Code session of its own
+  await expect(page.locator("#chat-send")).toBeEnabled();
 
   // once it has said All set, it stays closed; a click on the figure opens it, with the chat so far
   const checked = page.waitForResponse((r) => r.url().endsWith("/api/advisor"));
   await page.reload();
   await checked;
   await page.waitForTimeout(300); // what it does with that answer
-  await expect(page.locator("#city-form")).toBeHidden();
+  await expect(page.locator("#chat")).toBeHidden();
   const at = await onCityScreen(page, new Vector3(7 + 2.6, 0.97, -7 + 2.2)); // its shirt: city.ts and people.ts
   await page.mouse.click(at.x, at.y);
-  await expect(page.locator("#adv-msgs")).toContainText("Guide me through setting up ai-fact, one step at a time.");
+  await expect(page.locator("#chat-msgs")).toContainText("Guide me through setting up ai-fact, one step at a time.");
   await expect(page.locator("#adv-guide")).toBeHidden();
 });

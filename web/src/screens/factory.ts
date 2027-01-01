@@ -1,11 +1,13 @@
-// The factory screen: one building's line. Play or scrub its steps, follow it live, or ask an agent about its work.
-import { getJSON, post, query } from "../api";
+// The factory screen: one building's line. Play or scrub its steps, follow it live; a click on an agent opens the
+// chat box to it.
+import { getJSON } from "../api";
 import { factory3d } from "../factory";
 import { byId, esc, field, slug, toast } from "../helpers";
 import { manaHTML } from "../hud";
+import { openChat } from "../popups/chat";
 import { state } from "../state";
 import { statusText, syncTasks } from "../tasks";
-import type { ProgressRow, ReasonReply, Recall } from "../types";
+import type { ProgressRow } from "../types";
 import { goTab, ui } from "../ui";
 import { agentOf, wfAgentIds, wfSteps, whoName } from "../workflow";
 
@@ -41,13 +43,6 @@ export function paintFactory(): void {
         <div class="hint" id="fac-status" style="color:#cfd4da;margin-top:6px">drag to orbit · scroll to zoom · click an agent to see its I/O or ask it</div>
         <div class="hint" id="fac-queue" style="color:#cfd4da;margin-top:4px"></div>
       </div>
-      <div id="fac-ask" style="display:none;position:absolute;top:12px;right:12px;z-index:5;width:300px;max-width:calc(100% - 24px);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;box-shadow:0 6px 24px #0003">
-        <div style="display:flex;justify-content:space-between;align-items:center"><b id="fac-ask-who">Ask</b><button class="btn sm" id="fac-ask-x">✕</button></div>
-        <div class="actions" style="margin:8px 0"><button class="btn sm" data-since="1">Yesterday</button><button class="btn sm" data-since="7">This week</button></div>
-        <input id="fac-ask-q" placeholder="ask about its work…" style="margin-bottom:8px">
-        <div class="inline" style="gap:6px"><button class="btn sm" id="fac-ask-go" style="flex:1">Recall</button><button class="btn pri sm" id="fac-ask-reason" style="flex:1">Ask (reason)</button></div>
-        <div id="fac-ask-out" style="margin-top:10px;max-height:34vh;overflow:auto;font-size:12.5px"></div>
-      </div>
     </div>`;
   const pick = field("fac-pick");
   pick.onchange = () => {
@@ -64,33 +59,6 @@ export function paintFactory(): void {
       : "No tasks here yet. Add one in Main Hall → Tasks.";
   };
   pills();
-  const panel = byId("fac-ask"),
-    askOut = byId("fac-ask-out"),
-    askQ = field("fac-ask-q");
-  let askAgent: string | null = null;
-  async function ask(q: string, since: string | null): Promise<void> {
-    if (!askAgent) return;
-    askOut.textContent = "…";
-    try {
-      const u: Record<string, string> = { agent: askAgent, q: q || "" };
-      if (since) u.since = since;
-      const r = await getJSON<Recall>("/api/ask?" + query(u));
-      if (!r.results || !r.results.length) {
-        askOut.innerHTML = `<div class="empty" style="padding:4px">(${esc(askAgent)} has no memory yet — it fills as the agent works)</div>`;
-        return;
-      }
-      askOut.innerHTML =
-        `<div class="hint" style="margin:0 0 6px">${esc(r.mode)}</div>` +
-        r.results
-          .map(
-            (x) =>
-              `<div style="padding:6px 0;border-top:1px solid var(--line)"><span class="pill">${esc(x.kind || "note")}</span><span class="hint">${esc((x.at || "").replace("T", " "))}</span><br>${esc(x.text)}</div>`,
-          )
-          .join("");
-    } catch {
-      askOut.innerHTML = `<div class="empty" style="padding:4px">need the local server (ai-fact serve) to ask</div>`;
-    }
-  }
   function openAsk(whoId: string): void {
     if (whoId === "human") {
       toast("that's a human step — that's you");
@@ -100,12 +68,7 @@ export function paintFactory(): void {
       toast("this step has no agent — pick one in the workflow");
       return;
     }
-    askAgent = whoName(whoId);
-    byId("fac-ask-who").textContent = askAgent;
-    askQ.value = "";
-    panel.style.display = "block";
-    askOut.innerHTML = `<div class="hint">loading its input/output…</div>`;
-    void ask("", null);
+    openChat(whoName(whoId));
   }
   const api = factory3d(byId("fac-stage"), w, openAsk);
   ui.factoryApi = api;
@@ -231,29 +194,6 @@ export function paintFactory(): void {
         liveT = null;
       }
       api.meet(false);
-    }
-  };
-  byId("fac-ask-x").onclick = () => (panel.style.display = "none");
-  byId("fac-ask-go").onclick = () => void ask(askQ.value, null);
-  panel.querySelectorAll<HTMLElement>("[data-since]").forEach((b) => (b.onclick = () => void ask("", b.dataset.since as string)));
-  byId("fac-ask-reason").onclick = async () => {
-    if (!askAgent) return;
-    const q = askQ.value;
-    if (!q) {
-      askOut.innerHTML = `<div class="empty" style="padding:4px">type a question first</div>`;
-      return;
-    }
-    askOut.textContent = "thinking… (running the agent, ~10-30s)";
-    try {
-      const r = await post<ReasonReply>("/api/reason", { agent: askAgent, q });
-      const from =
-        r.mode === "session" ? "answered from its Claude Code session (a copy, so its work goes on)"
-        : r.mode === "memory" ? `answered from its memory (reasoned from ${r.used || 0} memories)`
-        : ""; // an error reply has no mode: nothing answered
-      const hint = from ? `<div class="hint" style="margin-top:6px">${from}</div>` : "";
-      askOut.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer || r.error || "(no answer)")}</div>${hint}`;
-    } catch {
-      askOut.innerHTML = `<div class="empty" style="padding:4px">need the local server (ai-fact serve) to reason</div>`;
     }
   };
   const baseDispose = api.dispose;

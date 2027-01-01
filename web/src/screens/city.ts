@@ -1,10 +1,11 @@
-// The city screen: every workflow is a building, the agents walk about, the Main Hall opens every pop-up, and the
-// advisor next to it sets up Claude Code and chats about the setup.
+// The city screen: every workflow is a building, its agents stand at it, free agents walk about, the Main Hall opens
+// every pop-up, and the advisor next to it sets up Claude Code. The advisor and every agent talk in the chat box.
 import { city3d } from "../city";
 import { byId } from "../helpers";
 import { hudReview, manaHTML } from "../hud";
-import { openAdvisor } from "../popups/advisor";
 import { openAgents, openForm } from "../popups/agents";
+import { openAssign } from "../popups/assign";
+import { openAdvisor, openChat } from "../popups/chat";
 import { openConnectors } from "../popups/connectors";
 import { openExport } from "../popups/export";
 import { NARROW, closeForm } from "../popups/frame";
@@ -16,6 +17,7 @@ import { openWatchers } from "../popups/watchers";
 import { openWorkflows } from "../popups/workflows";
 import { state } from "../state";
 import { goTab, ui } from "../ui";
+import { agentName } from "../workflow";
 
 const TABS: [go: string, label: string, open: () => unknown][] = [
   ["workflows", "Workflows", openWorkflows],
@@ -36,7 +38,7 @@ export function paintCity(): void {
     ui.cityApi = null;
   }
   m.innerHTML = `<h2>Factory</h2>
-    <p class="lede">Your factory floor. Each building is a workflow, the characters are agents. Click a building to enter it, or the Main Hall to build.</p>
+    <p class="lede">Your factory floor. Each building is a workflow. Agents stand at the buildings where they run a step; free agents walk about. Click a building to enter it, or the Main Hall to build.</p>
     <div id="city-stage" style="position:relative;height:66vh;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,#8ec9ff 0%,#cfeaff 55%,var(--panel) 100%);overflow:hidden">
       <div id="city-hud" style="position:absolute;top:12px;left:12px;z-index:4;background:#000a;color:#fff;border-radius:10px;padding:9px 13px;font-size:12.5px;line-height:1.6;pointer-events:none">
         <div style="font-weight:700;font-size:13px">🏭 Factory</div>
@@ -46,7 +48,7 @@ export function paintCity(): void {
         <div class="mana-bars">${manaHTML()}</div>
       </div>
       <button class="btn pri" id="city-menu-btn" style="position:absolute;top:12px;right:12px;z-index:6">🏛 Main Hall</button>
-      <div style="position:absolute;bottom:10px;left:12px;z-index:4;color:#fff;font-size:12px;pointer-events:none;text-shadow:0 1px 3px #000c">drag to orbit · scroll to zoom · click a building to enter · click the Main Hall to build · click the advisor for setup help</div>
+      <div style="position:absolute;bottom:10px;left:12px;z-index:4;color:#fff;font-size:12px;pointer-events:none;text-shadow:0 1px 3px #000c">drag to orbit · scroll to zoom · click a building to enter · drag a walking agent onto a building to assign it · click an agent or the advisor to chat</div>
       <div id="city-menu" style="display:none;position:absolute;inset:0;z-index:10;background:#0007;align-items:center;justify-content:center">
         <div style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(430px,92%);box-shadow:0 14px 48px #0006">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b style="font-size:16px">🏛 Main Hall</b><button class="btn sm" id="city-menu-x">✕</button></div>
@@ -97,5 +99,7 @@ export function paintCity(): void {
     },
     openMenu,
     openAdvisor,
+    (id) => openChat(agentName(id)),
+    openAssign,
   );
 }

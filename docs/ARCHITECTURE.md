@@ -159,13 +159,13 @@ and with the data dir's `bin/` first on PATH: it holds one `ai-fact` that runs t
 the commands in a prompt reach it, and nothing else (no venv `python3`) is put ahead of the
 agent's own tools.
 
-The page's ask panel (click an agent in its building) puts a side question to that agent the way
-Claude Code's `/btw` does: `POST /api/reason` resumes a copy of the agent's session that is never
-saved (`--resume <id> --fork-session --no-session-persistence`), with no tools and no MCP servers
-(`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no agent lock, so a step running in
-that session goes on and the question does not wait for it. With no session yet, or when the copy
-fails or times out, the agent answers from its persona and recalled memory instead; the reply's
-`mode` (`session` or `memory`) says which, and the panel shows it.
+The page's chat box (click an agent in the city or in its building) puts a side question to that
+agent the way Claude Code's `/btw` does: `POST /api/reason` resumes a copy of the agent's session
+that is never saved (`--resume <id> --fork-session --no-session-persistence`), with no tools and no
+MCP servers (`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no agent lock, so a step
+running in that session goes on and the question does not wait for it. With no session yet, or when
+the copy fails or times out, the agent answers from its persona and recalled memory instead; the
+reply's `mode` (`session` or `memory`) says which, and the chat shows it.
 
 ## The server
 
@@ -239,15 +239,16 @@ disk or published as an artifact, on the browser's storage alone. The starter ex
 from `src/ai_fact/examples/seed.json`, the one copy. The page saves its state in localStorage under
 `ai-fact` (and the run its log dock follows under `ai-fact-dock`), reading a pre-release version's
 `playbook-platform` / `pbp-dock` keys once when the new ones are empty, and to the server's
-`config.json` when it is served. `trackerBase` in that state, set in Export & run, is where a
-task's ticket key links; empty, or anything but an http(s) URL, means no link. `timeZone`, also set
-in Export & run, is the zone the generated prompts give times in ("Times in <zone>."); empty leaves
-that sentence out. The advisor's pop-up (`popups/advisor.ts`) runs the same steps whether it
-opened by itself or from a click on its figure in the city: it opens by itself on load while
-Claude Code is missing or signed out, or until it has said All set once (`ai-fact-advisor` in
-localStorage), and never without the server. To work on it, run
-`npm run dev` in `web/` (a watching build) next to `uv run ai-fact serve`. There is no Vite dev
-server on purpose: its page would POST from another origin, and the server refuses those.
+`config.json` when it is served. `trackerBase` in that state, set in Export & run, is where a task's
+ticket key links; empty, or anything but an http(s) URL, means no link. `timeZone`, also set in
+Export & run, is the zone the generated prompts give times in ("Times in <zone>."); empty leaves
+that sentence out. The chat box (`popups/chat.ts`) is one box for the advisor and every agent,
+picked from a list at its top. For the advisor it runs the same steps whether it opened by itself or
+from a click on its figure in the city: it opens by itself on load while Claude Code is missing or
+signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
+the server. To work on it, run `npm run dev` in `web/` (a watching build) next to
+`uv run ai-fact serve`. There is no Vite dev server on purpose: its page would POST from another origin, and the
+server refuses those.
 
 ## A task's board and its numbers
 
@@ -308,11 +309,12 @@ which comes with the full perl package. The fake claude's modes (`FAKE_CLAUDE_MO
 the default answers, its version, sign-in status and sign-in) are documented at the top of
 `tests/fakes/fake_claude.py`.
 
-In `web/`, `npm test` runs Vitest (the generators, the saved state and its old keys, the
-pop-ups, the advisor's steps and chat, a click on the advisor in the city, and the factory's ask
-panel in jsdom) and `npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`,
-in its own sandbox (tmp HOME and data dir, the fake claude, a fake launchctl and a curl that
-downloads nothing). Locally it uses the installed Google Chrome; CI installs Playwright's chromium.
+In `web/`, `npm test` runs Vitest (the generators, the saved state and its old keys, the pop-ups,
+the chat box with the advisor's steps and an agent's answers, the city's agents (who stands, who
+walks, a click, a drag onto a building), and asking an agent in its building, in jsdom) and
+`npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`, in its own sandbox (tmp HOME and
+data dir, the fake claude, a fake launchctl and a curl that downloads nothing). Locally it uses the
+installed Google Chrome; CI installs Playwright's chromium.
 
 Gates: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy src`,
 `uv run pytest --cov=ai_fact` (fails under `fail_under` in pyproject.toml), and in `web/`

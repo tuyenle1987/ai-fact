@@ -32,20 +32,22 @@ beforeEach(() => {
   );
 });
 
-/** Click dev, ask it a question, and return what the panel shows once the reply is in. */
+/** Click dev, ask it a question in the chat box, and return the reply's message once it is in. */
 async function ask(reply: object): Promise<HTMLElement> {
   const noMemory = { mode: "recency/keyword", agent: "dev", results: [] };
   const fetch = vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(url === "/api/reason" ? reply : noMemory))));
   vi.stubGlobal("fetch", fetch);
   paintFactory();
   scene.pick?.("a1");
-  const out = document.getElementById("fac-ask-out") as HTMLElement;
-  await vi.waitFor(() => expect(out.textContent).toContain("has no memory yet")); // its memory, shown on the click
-  (document.getElementById("fac-ask-q") as HTMLInputElement).value = "what are you on?";
-  (document.getElementById("fac-ask-reason") as HTMLElement).click();
-  await vi.waitFor(() => expect(out.textContent).not.toContain("thinking")); // the reply is in
+  expect(document.getElementById("chat")?.style.display).toBe("flex");
+  expect((document.getElementById("chat-who") as HTMLSelectElement).value).toBe("dev");
+  await vi.waitFor(() => expect(document.getElementById("chat-top")?.textContent).toContain("has no memory yet")); // shown on the click
+  (document.getElementById("chat-q") as HTMLTextAreaElement).value = "what are you on?";
+  (document.getElementById("chat-send") as HTMLElement).click();
+  const msgs = document.getElementById("chat-msgs") as HTMLElement;
+  await vi.waitFor(() => expect(msgs.children).toHaveLength(2)); // the question, then the reply
   expect(fetch).toHaveBeenLastCalledWith("/api/reason", expect.objectContaining({ body: JSON.stringify({ agent: "dev", q: "what are you on?" }) }));
-  return out;
+  return msgs.lastElementChild as HTMLElement;
 }
 
 describe("the tasks in a building", () => {
@@ -61,22 +63,37 @@ describe("the tasks in a building", () => {
   });
 });
 
-describe("asking an agent in its building", () => {
+describe("asking an agent in its building, in the chat box", () => {
   it("an answer from a copy of its Claude Code session says so", async () => {
     const out = await ask({ agent: "dev", answer: "fixing the cart total", used: 0, mode: "session" });
-    expect(out.firstElementChild?.textContent).toBe("fixing the cart total");
+    expect(out.querySelector(".pill")?.textContent).toBe("dev");
+    expect(out.children[1]?.textContent).toBe("fixing the cart total");
     expect(out.querySelector(".hint")?.textContent).toBe("answered from its Claude Code session (a copy, so its work goes on)");
   });
 
   it("an answer from its memory says so, and how many memories it used", async () => {
     const out = await ask({ agent: "dev", answer: "it fixed the null check", used: 2, mode: "memory" });
-    expect(out.firstElementChild?.textContent).toBe("it fixed the null check");
+    expect(out.children[1]?.textContent).toBe("it fixed the null check");
     expect(out.querySelector(".hint")?.textContent).toBe("answered from its memory (reasoned from 2 memories)");
   });
 
   it("an error shows the error and no line about where an answer came from", async () => {
     const out = await ask({ error: "agent and question required" });
-    expect(out.firstElementChild?.textContent).toBe("agent and question required");
+    expect(out.querySelector(".pill")?.textContent).toBe("error");
+    expect(out.children[1]?.textContent).toBe("agent and question required");
     expect(out.querySelector(".hint")).toBeNull();
+  });
+});
+
+describe("a click on a step with no agent to ask", () => {
+  it.each([
+    ["human", "that's a human step — that's you"],
+    ["gone", "this step has no agent — pick one in the workflow"],
+  ])("a %s step says why, and opens no chat", (who, said) => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("offline"))));
+    paintFactory();
+    scene.pick?.(who);
+    expect(document.getElementById("chat")).toBeNull();
+    expect(document.body.textContent).toContain(said);
   });
 });

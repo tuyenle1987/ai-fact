@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GUIDE_Q, INSTALL_CMD, LOGIN_CMD, POLL_MS, SEEN_KEY, SETUP_URL, advisorOnLoad, openAdvisor } from "../src/popups/advisor";
-import { closeForm } from "../src/popups/frame";
+import { ADVISOR, GUIDE_Q, INSTALL_CMD, LOGIN_CMD, POLL_MS, SEEN_KEY, SETUP_URL, advisorOnLoad, closeChat, openAdvisor, openChat } from "../src/popups/chat";
 import { paintCity } from "../src/screens/city";
 import { app, norm, replaceState } from "../src/state";
 import type { AdvisorStatus } from "../src/types";
@@ -41,8 +40,8 @@ function serve(gets: AdvisorStatus[], posts: Record<string, unknown[]> = {}): st
 
 const settle = () => vi.advanceTimersByTimeAsync(0); // every reply in, no poll yet
 const poll = () => vi.advanceTimersByTimeAsync(POLL_MS);
-const shown = () => document.getElementById("city-form")?.style.display === "flex";
-const lines = () => [...(document.getElementById("adv-steps")?.children ?? [])].map((e) => e.textContent?.trim() ?? "");
+const shown = () => document.getElementById("chat")?.style.display === "flex";
+const lines = () => [...(document.getElementById("chat-top")?.children ?? [])].map((e) => e.textContent?.trim() ?? "");
 const click = (id: string) => (document.getElementById(id) as HTMLElement).click();
 
 beforeEach(() => {
@@ -97,7 +96,7 @@ describe("when the advisor opens by itself", () => {
     expect(shown()).toBe(false);
     openAdvisor();
     await settle();
-    expect(document.getElementById("adv-steps")?.textContent).toBe("needs the local server (ai-fact serve)");
+    expect(document.getElementById("chat-top")?.textContent).toBe("needs the local server (ai-fact serve)");
     expect(calls).toEqual([]);
   });
 
@@ -122,7 +121,7 @@ describe("when the advisor opens by itself", () => {
     const loading = advisorOnLoad();
     (document.getElementById("city-form") as HTMLElement).style.display = "flex"; // say, Tasks
     await loading;
-    expect(document.getElementById("adv-steps")).toBeNull();
+    expect(document.getElementById("chat")).toBeNull(); // the box was never made
   });
 });
 
@@ -157,7 +156,7 @@ describe("the steps", () => {
       "GET /api/advisor",
     ]);
     expect(localStorage.getItem(SEEN_KEY)).toBe("all-set");
-    expect(document.getElementById("adv-q")).not.toBeNull();
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).disabled).toBe(false);
   });
 
   it("after a reload while it installs, it waits for that install and starts none", async () => {
@@ -242,7 +241,7 @@ describe("the steps", () => {
     const calls = serve([{ ...SIGNED_OUT, signingIn: true }]);
     openAdvisor();
     await settle();
-    closeForm();
+    closeChat();
     await poll();
     await poll();
     expect(calls).toEqual(["GET /api/advisor"]);
@@ -256,31 +255,31 @@ describe("the steps", () => {
   });
 });
 
-describe("the chat", () => {
+describe("the advisor's chat", () => {
   const messages = () =>
-    [...(document.getElementById("adv-msgs")?.children ?? [])].map((m) => [m.querySelector(".pill")?.textContent, m.lastElementChild?.textContent]);
+    [...(document.getElementById("chat-msgs")?.children ?? [])].map((m) => [m.querySelector(".pill")?.textContent, m.lastElementChild?.textContent]);
 
   it("Send asks the advisor, says it is thinking, and shows an answer holding HTML as text", async () => {
     let answer: (v: unknown) => void = () => {};
     const calls = serve([READY], { "/api/advisor/chat": [new Promise((ok) => (answer = ok))] });
     openAdvisor();
     await settle();
-    (document.getElementById("adv-q") as HTMLTextAreaElement).value = "  what next?  ";
-    click("adv-send");
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "  what next?  ";
+    click("chat-send");
     expect(calls.at(-1)).toBe(`POST /api/advisor/chat ${JSON.stringify({ q: "what next?" })}`);
-    expect((document.getElementById("adv-q") as HTMLTextAreaElement).value).toBe("");
-    expect((document.getElementById("adv-send") as HTMLButtonElement).disabled).toBe(true);
-    expect(document.getElementById("adv-wait")?.style.display).toBe("");
-    expect(document.getElementById("adv-wait")?.textContent).toBe("thinking… (~10-30s)");
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).value).toBe("");
+    expect((document.getElementById("chat-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(document.getElementById("chat-wait")?.style.display).toBe("");
+    expect(document.getElementById("chat-wait")?.textContent).toBe("thinking… (~10-30s)");
     answer({ answer: "<b>Open</b> the Main Hall" });
     await settle();
     expect(messages()).toEqual([
       ["you", "what next?"],
       ["advisor", "<b>Open</b> the Main Hall"],
     ]);
-    expect(document.querySelector("#adv-msgs b")).toBeNull();
-    expect((document.getElementById("adv-send") as HTMLButtonElement).disabled).toBe(false);
-    expect(document.getElementById("adv-wait")?.style.display).toBe("none");
+    expect(document.querySelector("#chat-msgs b")).toBeNull();
+    expect((document.getElementById("chat-send") as HTMLButtonElement).disabled).toBe(false);
+    expect(document.getElementById("chat-wait")?.style.display).toBe("none");
   });
 
   it("Start the setup guide asks for the guide, then goes away", async () => {
@@ -302,11 +301,11 @@ describe("the chat", () => {
     const calls = serve([READY], { "/api/advisor/chat": [{ error: "the advisor could not answer: session gone" }] });
     openAdvisor();
     await settle();
-    (document.getElementById("adv-q") as HTMLTextAreaElement).value = "   ";
-    click("adv-send");
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "   ";
+    click("chat-send");
     expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
-    (document.getElementById("adv-q") as HTMLTextAreaElement).value = "hi";
-    click("adv-send");
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "hi";
+    click("chat-send");
     await settle();
     expect(messages().at(-1)).toEqual(["error", "the advisor could not answer: session gone"]);
   });
@@ -324,5 +323,78 @@ describe("the chat", () => {
       ["advisor", "Step 1 <i>first</i>"],
     ]);
     expect(document.getElementById("adv-guide")?.style.display).toBe("none");
+  });
+});
+
+describe("one chat box for the advisor and every agent", () => {
+  const messages = () =>
+    [...(document.getElementById("chat-msgs")?.children ?? [])].map((m) => [m.querySelector(".pill")?.textContent, m.children[1]?.textContent]);
+  const ASK_DEV = "/api/ask?agent=dev&q=";
+  const MEMORY = { mode: "recency/keyword", results: [{ kind: "output", at: "2026-12-31T10:00:00", text: "opened <b>PR</b> 12" }] };
+
+  beforeEach(() => {
+    replaceState(norm({ playbooks: [], agents: [{ id: "a1", name: "dev" }], workflows: [], tasks: [], skills: [], scripts: "", connectors: [] }));
+  });
+
+  it("the picker lists the advisor and every agent; picking an agent shows its latest work and asks it", async () => {
+    const calls = serve([READY], { [ASK_DEV]: [MEMORY], "/api/reason": [{ answer: "on the cart bug", mode: "session", used: 0 }] });
+    openAdvisor();
+    await settle();
+    const pick = document.getElementById("chat-who") as HTMLSelectElement;
+    expect([...pick.options].map((o) => [o.value, o.textContent])).toEqual([
+      [ADVISOR, "🧭 Advisor"],
+      ["dev", "dev"],
+    ]);
+    pick.value = "dev";
+    pick.dispatchEvent(new Event("change"));
+    await settle();
+    expect(document.getElementById("chat-top")?.textContent).toContain("opened <b>PR</b> 12"); // its latest work, as text
+    expect(document.querySelector("#chat-top b")).toBeNull();
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).placeholder).toBe("Ask dev about its work");
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "what are you on?";
+    click("chat-send");
+    await settle();
+    expect(messages()).toEqual([
+      ["you", "what are you on?"],
+      ["dev", "on the cart bug"],
+    ]);
+    expect(fetch).toHaveBeenCalledWith("/api/reason", expect.objectContaining({ body: JSON.stringify({ agent: "dev", q: "what are you on?" }) }));
+    expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]); // nothing went to the advisor
+  });
+
+  it("a reply that lands after the box moved on to someone else is dropped", async () => {
+    let answer: (v: unknown) => void = () => {};
+    serve([READY], { [ASK_DEV]: [MEMORY], "/api/reason": [new Promise((ok) => (answer = ok))] });
+    openChat("dev");
+    await settle();
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "still there?";
+    click("chat-send");
+    openAdvisor();
+    await settle();
+    answer({ answer: "yes", mode: "session" });
+    await settle();
+    expect(messages()).toEqual([]);
+    expect(lines().at(-1)).toBe(ALL_SET);
+  });
+
+  it("Enter sends, Shift+Enter does not", async () => {
+    const calls = serve([READY], { "/api/advisor/chat": [{ answer: "ok" }] });
+    openAdvisor();
+    await settle();
+    const q = document.getElementById("chat-q") as HTMLTextAreaElement;
+    q.value = "hi";
+    q.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }));
+    expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+    q.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await settle();
+    expect(calls.at(-1)).toBe(`POST /api/advisor/chat ${JSON.stringify({ q: "hi" })}`);
+  });
+
+  it("the question field stays off until the advisor has said All set", async () => {
+    serve([{ ...SIGNED_OUT, signingIn: true }]);
+    openAdvisor();
+    await settle();
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((document.getElementById("chat-send") as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -78,6 +78,7 @@ ESLint, the TypeScript check, Vitest, the build and the Playwright e2e for the p
 The advisor is the person standing next to the Main Hall in the city (🧭 Advisor). With the page
 served by `ai-fact serve`, it opens by itself while Claude Code is missing or not signed in, and
 on each visit until it has once reached All set in this browser. Click it to open it any time.
+It talks in the chat box in the corner, the same box you ask an agent in.
 
 It says what it is doing, one line per step, and does the step itself:
 
@@ -134,18 +135,19 @@ Each agent keeps its own memory in SQLite (`index.db`) and recalls it later. It
 remembers **everything that flows through it** — tagged by `kind`:
 
 - `input` / `output` — the full prompt and result of every run
-- `qa` — every question you ask it in the factory's click-to-ask panel, with the answer
+- `qa` — every question you ask it in the chat box, with the answer
 - `note` — one-liners an agent logs for itself mid-run
 
-`ai-fact memory recall <agent> "<question>"` — or click an agent in the Factory and
-ask ("Yesterday", "This week", or a free question). "What did you do yesterday" is the
-time filter (`--since-days 1`), exact and model-free.
+`ai-fact memory recall <agent> "<question>"` recalls it from the command line, and
+`--since-days 1` is "what did you do yesterday", exact and model-free. Click an agent, in
+the Factory or in its building, and the chat box opens to it with its latest work at the top.
+Pick anyone else, the advisor included, from the list at the top of the box.
 
-**Ask (reason)** in that panel asks the agent itself, the way Claude Code's `/btw` does:
+A question you send there asks the agent itself, the way Claude Code's `/btw` does:
 a copy of its Claude Code session, as it stands when you ask, answers with no tools. The
 copy is never saved, and a step the agent is running is not interrupted or waited for. An
 agent with no session yet, or whose copy fails or times out, answers from its memory
-instead; the panel says which one answered.
+instead; the chat says which one answered.
 
 Recall is **recency + keyword** out of the box (zero deps). For semantic ("what did we
 learn about X") recall, turn on a local embedder once:
@@ -192,6 +194,10 @@ embedder is on). This is how an agent reuses what the playbooks have indexed.
 to the next, loops the review→fix range up to the cap, and **stops at a human step or a
 gate** (any step reply starting `NEEDS YOU:`). Playbooks stay single-session in
 the runner.
+
+In the Factory, a building's agents stand at it: an agent works in a building when it runs
+one of its steps. Agents that run no step walk about. Drag a walking agent onto a building
+to assign it there: pick the step it takes over, or add a step for it.
 
 Once a run's agents have done their last step, they **meet in the square** (you see
 it in the workflow's building). If the workflow ends with a human step, like Merge

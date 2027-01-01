@@ -3,7 +3,7 @@ import "./styles.css";
 import { getJSON } from "./api";
 import { hudReview, pollMana } from "./hud";
 import { dockResume } from "./logs";
-import { advisorOnLoad } from "./popups/advisor";
+import { advisorOnLoad } from "./popups/chat";
 import { paintCity } from "./screens/city";
 import { paintFactory } from "./screens/factory";
 import { SEED, app, norm, replaceState, state } from "./state";
