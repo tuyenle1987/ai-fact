@@ -48,7 +48,14 @@ REFUSED_GH = (
             "gh pr list --json title -R o/r\n",
             "",
         ),
-        (["connector", "github", "git", "-C", "/r", "log", "--oneline"], 0, "git -C /r log --oneline\n", ""),
+        (
+            ["connector", "github", "git", "-C", "/r", "log", "--oneline"],
+            0,
+            "git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null"
+            " -c safe.bareRepository=explicit -c grep.fallbackToNoIndex=false -c gpg.program=gpg"
+            " -c gpg.ssh.program=ssh-keygen -c gpg.x509.program=gpgsm -C /r log --no-textconv --oneline\n",
+            "",
+        ),
         (["connector", "github", "git", "push"], 1, "", REFUSED_GH),
         (["connector", "mysql"], 1, "", 'usage: ai-fact connector mysql "SELECT ..."\n'),
         (
@@ -58,7 +65,12 @@ REFUSED_GH = (
             "refused: read-only connector (one SELECT/SHOW/DESCRIBE/EXPLAIN statement only)\n",
         ),
         (["connector", "postgres"], 1, "", 'usage: ai-fact connector postgres "SELECT ..."\n'),
-        (["connector", "postgres", "SELECT 1"], 0, "psql -X -A -P pager=off -c SELECT 1\n", ""),
+        (
+            ["connector", "postgres", "SELECT 1"],
+            0,
+            "psql -X -A -q -P pager=off -c SET default_transaction_read_only = on -c SELECT 1\n",
+            "",
+        ),
         (["connector", "temporal", "workflow", "list", "-o", "json"], 0, "temporal workflow list -o json\n", ""),
         (
             ["connector", "temporal", "workflow", "terminate", "-w", "x"],
@@ -80,7 +92,8 @@ def test_mysql_reads_its_login_from_the_cnf_file(sandbox: Sandbox, monkeypatch: 
     cnf.write_text("[client]\n")
     monkeypatch.setenv("MYSQL_CNF", str(cnf))
     r = ai_fact("connector", "mysql", "SELECT 1")
-    assert (r.returncode, r.stdout) == (0, f"mysql --defaults-extra-file={cnf} --batch -e SELECT 1\n")
+    pins = "--default-character-set=utf8mb4 --init-command=SET SESSION TRANSACTION READ ONLY"
+    assert (r.returncode, r.stdout) == (0, f"mysql --defaults-extra-file={cnf} {pins} --batch -e SELECT 1\n")
 
 
 def test_an_unknown_connector_is_a_usage_error() -> None:

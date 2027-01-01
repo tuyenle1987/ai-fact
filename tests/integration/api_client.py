@@ -10,7 +10,8 @@ PAGE = "http://127.0.0.1:8787"  # TestClient answers as a server on this host an
 
 
 def page_client(base_url: str = PAGE, origin: str | None = PAGE) -> TestClient:
-    """Every request carries the page's Origin, as a browser adds it, so a POST passes the same-origin check."""
+    """Every request carries the page's Origin, as a browser adds it, so a POST passes the same-origin check.
+    Its Host is base_url's host:port, as TestClient sends it, so every request passes the Host check."""
     return TestClient(create_app(), base_url=base_url, headers={"Origin": origin} if origin else {})
 
 

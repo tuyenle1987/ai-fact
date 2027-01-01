@@ -74,7 +74,31 @@ class RunLog(BaseModel):
 
 class ProgressBoard(RootModel[dict[str, dict[str, Any]]]):
     """Keyed by "<slug>::<key>": the latest line reported for that ticket, as written ({slug, key, step, who,
-    status, at} from `ai-fact progress`, more from a team meeting). The step may be a number or text."""
+    status, at} from `ai-fact progress`; the orchestrator's add from and rounds, a team meeting's by and said).
+    The step may be a number or text."""
+
+
+# ---------- a task's board ----------
+
+
+class BoardPost(Record):
+    """One post as its board line holds it: board.post writes {at, who, step, kind, text}. Only a text is sure:
+    a hand-edited line keeps whatever else it holds, so one odd line never breaks the board."""
+
+    text: str
+
+
+class TaskBoard(BaseModel):
+    slug: str
+    key: str
+    posts: list[BoardPost] = Field(description="oldest first")
+    numbers: dict[str, float] = Field(description="taskstats.measure up to now: seconds, and review_rounds")
+    typical: dict[str, float] = Field(description="each number's median over the factory's last 20 finished tasks")
+
+
+class BoardPosted(BaseModel):
+    ok: Literal[True]
+    post: BoardPost
 
 
 # ---------- playbooks ----------
@@ -173,6 +197,9 @@ class ReasonAnswer(BaseModel):
     agent: str
     answer: str
     used: int
+    mode: Literal["session", "memory"] = Field(
+        description="what answered: a copy of the agent's session, or its memory"
+    )
 
 
 # ---------- this machine ----------

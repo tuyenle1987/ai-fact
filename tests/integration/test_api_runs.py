@@ -217,6 +217,17 @@ def test_a_run_starts_in_the_data_dir_and_logs_to_its_tickets_log(
     assert run.kwargs["env"] == {**os.environ, paths.CONTEXT_ENV: "only the urgent ones"}
 
 
+@pytest.mark.parametrize("key", ["-", "--", "*-*"])
+def test_a_key_with_no_letter_or_digit_starts_the_no_ticket_task(
+    api: TestClient, sandbox: Sandbox, started: list[FakeRun], key: str
+) -> None:
+    """As the board and the orchestrator read it: '-' in `ai-fact board post` is the no-ticket board."""
+    sandbox.spec("w", {})
+    assert api.post("/api/run", json={"slug": "w", "key": key}).json() == {"ok": True, "started": "w", "key": ""}
+    assert [r.argv[-1] for r in started] == ["w"], "no key on the runner's argv"
+    assert api.get("/api/board", params={"slug": "w", "key": key}).json()["key"] == ""
+
+
 def test_the_run_it_on_text_is_cut_at_2000_characters_and_left_out_when_blank(
     api: TestClient, sandbox: Sandbox, started: list[FakeRun]
 ) -> None:

@@ -123,6 +123,16 @@ def reason_argv(prompt: str) -> list[str]:
     return [paths.claude_bin(), "-p", "--model", "opus", prompt]
 
 
+def side_argv(*, prompt: str, session_id: str) -> list[str]:
+    """The page's click-to-ask put to a copy of an agent's session, like Claude Code's /btw: no tools and no MCP,
+    and the copy is never saved, so the agent's own session stays as it was."""
+    return [
+        paths.claude_bin(),
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--resume", session_id, "--fork-session", "--no-session-persistence", prompt],
+    ]
+
+
 def usage_argv() -> list[str]:
     """Claude Code's own /usage text: local, no model call. The haiku flags only matter if that changes."""
     return [
@@ -201,6 +211,20 @@ def reason(prompt: str, *, timeout: float = 120) -> subprocess.CompletedProcess[
     return subprocess.run(
         reason_argv(prompt), capture_output=True, text=True, timeout=timeout, cwd=workdir(), env=env()
     )
+
+
+def side_question(prompt: str, *, session_id: str, timeout: float = 120) -> tuple[int, str]:
+    """The return code and stdout. Raises FileNotFoundError / TimeoutExpired."""
+    r = subprocess.run(
+        side_argv(prompt=prompt, session_id=session_id),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=workdir(),
+        env=env(),
+    )
+    return r.returncode, r.stdout.strip()
 
 
 def read_usage(*, timeout: float = 60) -> subprocess.CompletedProcess[str]:

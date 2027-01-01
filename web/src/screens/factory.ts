@@ -247,7 +247,12 @@ export function paintFactory(): void {
     askOut.textContent = "thinking… (running the agent, ~10-30s)";
     try {
       const r = await post<ReasonReply>("/api/reason", { agent: askAgent, q });
-      askOut.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer || r.error || "(no answer)")}</div><div class="hint" style="margin-top:6px">reasoned from ${r.used || 0} memories</div>`;
+      const from =
+        r.mode === "session" ? "answered from its Claude Code session (a copy, so its work goes on)"
+        : r.mode === "memory" ? `answered from its memory (reasoned from ${r.used || 0} memories)`
+        : ""; // an error reply has no mode: nothing answered
+      const hint = from ? `<div class="hint" style="margin-top:6px">${from}</div>` : "";
+      askOut.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer || r.error || "(no answer)")}</div>${hint}`;
     } catch {
       askOut.innerHTML = `<div class="empty" style="padding:4px">need the local server (ai-fact serve) to reason</div>`;
     }

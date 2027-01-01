@@ -1,4 +1,4 @@
-"""create_app() builds the FastAPI app: the page's 16 endpoints and the page itself. serve() runs it on 127.0.0.1.
+"""create_app() builds the FastAPI app: the page's 17 endpoints and the page itself. serve() runs it on 127.0.0.1.
 
 All file generation happens in the browser: the server writes what the page sends (it only pins a plist's
 ai-fact and drops unsafe tools from a run-spec) and starts the runner, so the JS generators stay the one
@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException
 
 from ai_fact import paths
 from ai_fact.api import guards, routing
-from ai_fact.api.routes import install, memory, page, playbooks, runs, state, system
+from ai_fact.api.routes import board, install, memory, page, playbooks, runs, state, system
 
 HOST = "127.0.0.1"  # never another interface: the server is single-user and has no login
 
@@ -31,7 +31,7 @@ def create_app() -> FastAPI:
     app.add_middleware(guards.SameOriginOnly)
     app.add_exception_handler(HTTPException, routing.http_error)
     app.add_exception_handler(RequestValidationError, routing.bad_request)
-    for area in (system, state, install, runs, playbooks, memory, page):
+    for area in (system, state, install, runs, board, playbooks, memory, page):
         app.include_router(area.router)
     app.include_router(routing.fallback)  # after every route: any other POST still reads its body first
     return app

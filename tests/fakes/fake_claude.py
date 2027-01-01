@@ -4,13 +4,14 @@
 FAKE_CLAUDE_MODE picks how it behaves:
   (unset)  answer like Claude: a workflow step, meeting turn or question gets a short reply naming
            its session ("... done. LOOKS GOOD"); a job with --json-schema gets an answer fit to its
-           schema (groups, cases, verdicts, proposals, the note-taker's changes); a job without one
+           schema (groups, cases, verdicts, proposals, the note-taker's changes and facts); a job without one
            gets a SKILL.md or a plan; a watcher run streams events and a result; /usage gets meters.
   echo     print each argument on its own line, to check the exact flags of a call
   fail     print "error: session gone" to stderr and exit 1
 FAKE_SLEEP         seconds a reply takes (default 6, so the page shows workers moving); tests use 0
 FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH
-FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd)
+FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd), such as
+                   sessions/<id>.jsonl: one line per turn a call saved to that session
 """
 
 import json
@@ -18,6 +19,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +39,8 @@ NOTE_TAKER = {
             "rules": "- read the run log before the code\n- name the failing step in the ticket comment",
             "reason": "triager and developer both found the cause in the run log",
         }
-    ]
+    ],
+    "facts": [{"text": "the run log names the step that failed", "space": "ci", "topic": "run-logs"}],
 }
 
 
@@ -59,6 +62,17 @@ def bump(counter: str) -> int:
     n = int(f.read_text()) + 1 if f.exists() else 1
     f.write_text(str(n))
     return n
+
+
+def save_turn(argv: list[str], sid: str, prompt: str) -> None:
+    """A turn goes into its session's file, a forked one into a new session's, and none with
+    --no-session-persistence: so a test sees what a call would have added to an agent's session."""
+    if "--no-session-persistence" in argv:
+        return
+    d = Path(os.environ.get("FAKE_CLAUDE_STATE") or Path.cwd() / ".fake-claude") / "sessions"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f"{uuid.uuid4() if '--fork-session' in argv else sid}.jsonl", "a") as f:
+        f.write(json.dumps({"prompt": prompt}) + "\n")
 
 
 def answer(schema: dict[str, Any], prompt: str) -> dict[str, Any]:
@@ -155,6 +169,8 @@ def main() -> int:
         return 0
 
     sid = flag(argv, "--session-id") if "--session-id" in argv else flag(argv, "--resume")
+    if sid:
+        save_turn(argv, sid, last)
     print(f"fake reply (session {sid or ''}) to: {last[:60]}", flush=True)
     time.sleep(pause)
     print("done. LOOKS GOOD")

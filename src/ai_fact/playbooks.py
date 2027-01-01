@@ -22,12 +22,12 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ai_fact import claude as claude_cmd
-from ai_fact import paths
+from ai_fact import knowledge, memory, paths
 
 MARK = "<!-- made with ai-fact -->"
 MODEL = "opus"
@@ -115,8 +115,8 @@ def change(name: str, default: Any, fn: Callable[..., Any]) -> Any:
         return out
 
 
-def slugify(s: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")[:60] or "playbook"
+def slugify(s: str | None, empty: str = "playbook") -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")[:60] or empty
 
 
 # ---------- installed skills ----------
@@ -797,9 +797,18 @@ CHANGES: dict[str, Any] = {
                     "reason": {"type": "string"},
                 },
             },
-        }
+        },
+        "facts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string"}, "space": {"type": "string"}, "topic": {"type": "string"}},
+            },
+        },
     },
 }
+FACTS_MAX = 5
 
 
 def generated(slug: str) -> bool:
@@ -856,14 +865,19 @@ def new_skill(slug: str, desc: str) -> str:
     return f'---\nname: {slug}\ndescription: "{d}"\n---\n\n{MARK}\n'
 
 
-def meeting_changes(wf: str, key: str, said: Sequence[Sequence[str]], run: str = "") -> list[dict[str, Any]]:
-    """A team meeting's notes -> playbook changes that wait for a person (Playbooks -> Changes from team
-    meetings). Each one adds rules to one installed playbook, or starts a new playbook."""
+def meeting_notes(
+    wf: str, key: str, said: Sequence[Sequence[str]], run: str = "", board_text: str = "", numbers: str = ""
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """A team meeting's notes, in one note-taker call -> playbook changes that wait for a person (Playbooks ->
+    Changes from team meetings), each adding rules to one installed playbook or starting a new one; and facts
+    worth keeping, saved into the knowledge store at once. Returns the changes and the facts saved."""
     cands = [x for x in list_skills() if not generated(x["slug"])]
     res = claude(
         f"Notes from the team meeting after the {wf} run on {key or '(no ticket)'}:\n"
         + "\n".join(f"- {w}: {t}" for w, t in said)
         + f"\n\nWhat each step of the run did (the end of its reply):\n{run or '(not recorded)'}"
+        + f"\n\nWhat the team posted on the board:\n{board_text or '(nothing posted)'}"
+        + f"\n\nThis task's numbers:\n{numbers or '(not measured)'}"
         + "\n\nRules this team already has (don't propose them again):\n"
         + ("\n".join(team_rules(wf)) or "(none)")
         + "\n\nInstalled playbooks (slug: when to use it):\n"
@@ -871,7 +885,10 @@ def meeting_changes(wf: str, key: str, said: Sequence[Sequence[str]], run: str =
         + "\n\nTurn the lessons into playbook changes. Each change adds rules ('- ' lines) to ONE playbook: an "
         "installed one (by its slug), or a new one (a short new slug, and a one-line description of when to "
         "use it). Only lessons the step record above backs up: drop a claim it doesn't show. "
-        "No change if nothing was learned.",
+        "No change if nothing was learned."
+        "\n\nAlso list up to 5 facts worth keeping for later tasks: things this run measured or found (a table's "
+        "size, a slow query, why a step took long). Only facts the step record or the board shows. Give each a "
+        "space (like database, ci, service) and a topic.",
         system=ONLY_JSON,
         schema=CHANGES,
         tag="note-taker",
@@ -934,7 +951,42 @@ def meeting_changes(wf: str, key: str, said: Sequence[Sequence[str]], run: str =
     change("proposals.json", [], lambda ps: ps.extend(rows))
     for p in rows:
         log(f"for you to approve in Playbooks: {'new playbook ' if p['new'] else ''}{p['targets'][0]}: {p['reason']}")
-    return rows
+    return rows, save_facts((res or {}).get("facts") or [], wf, key)
+
+
+def meeting_changes(wf: str, key: str, said: Sequence[Sequence[str]], run: str = "") -> list[dict[str, Any]]:
+    """meeting_notes without the board and the numbers: its playbook changes."""
+    return meeting_notes(wf, key, said, run)[0]
+
+
+def save_facts(facts: Sequence[Mapping[str, Any]], wf: str, key: str) -> list[str]:
+    """A meeting's facts -> the shared knowledge store, with no approval: a fact changes no agent's rules.
+    At most FACTS_MAX, each cut to 500 characters; one already stored word for word is skipped."""
+    saved: list[str] = []
+    for f in facts:
+        if len(saved) == FACTS_MAX:
+            break
+        text = "".join(ch for ch in " ".join(str(f.get("text") or "").split()) if ch.isprintable())[:500]
+        if not text:
+            continue
+        meta = {
+            "space": slugify(f.get("space"), "unfiled"),
+            "topic": slugify(f.get("topic"), "general"),
+            "source": "meeting",
+            "ref": f"{wf} {key}".strip(),
+        }
+        try:  # a locked or full database loses this fact, never the meeting's outcome
+            # every entry, unranked: recall ranks by meaning or recency, and a copy saved before an embedder came
+            # has no vector, so a query could miss it, as could a top few that newer entries fill
+            if any(r["text"] == text for r in memory.recall(knowledge.SCOPE, "", k=10**6, kinds=["index"])["results"]):
+                continue
+            memory.remember(knowledge.SCOPE, text, meta, kind="index")
+        except Exception as e:
+            log(f"fact not saved ({e}): {text}")
+            continue
+        saved.append(text)
+        log(f"fact saved for later tasks: {text}")
+    return saved
 
 
 def learn(p: dict[str, Any]) -> str | None:

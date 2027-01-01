@@ -15,6 +15,8 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
+# Whole command paths, each a leaf that takes only flags (`temporal <path> --help`): a write can sit one level
+# below a read-looking group, as `operator cluster remove` and `upsert` do.
 OK = {
     ("workflow", "list"),
     ("workflow", "describe"),
@@ -25,14 +27,25 @@ OK = {
     ("schedule", "describe"),
     ("task-queue", "describe"),
     ("batch", "list"),
-    ("operator", "cluster"),
-    ("env", "get"),
-    ("env", "list"),
+    ("operator", "cluster", "describe"),
+    ("operator", "cluster", "health"),
+    ("operator", "cluster", "list"),
+    ("operator", "cluster", "system"),
+    ("env", "list"),  # not env get: it prints the stored API key
 }
+# Options that send the configured API key or the payloads to another server, turn TLS off, or read another config
+# or a local file (`temporal options`, `temporal workflow query --help`). The CLI takes no abbreviation of them.
+BAD = {"--address", "--api-key", "--client-authority", "--codec-auth", "--codec-endpoint", "--codec-header"}
+BAD |= {"--grpc-meta", "--config-file", "--env-file", "--profile", "--input-file"}
+
+
+def flag_ok(arg: str) -> bool:
+    name = arg.split("=", 1)[0]
+    return name not in BAD and not name.startswith("--tls")
 
 
 def allowed(args: Sequence[str]) -> bool:
-    return len(args) >= 2 and (args[0], args[1]) in OK
+    return any(tuple(args[: len(path)]) == path for path in OK) and all(flag_ok(a) for a in args)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -43,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
         assert not allowed(["workflow", "terminate", "--workflow-id", "w"])
         assert not allowed(["schedule", "delete"])
         assert not allowed(["env"])
+        assert not allowed(["operator", "cluster", "remove"]) and not allowed(["operator", "cluster"])
         print("selfcheck OK")
         return
     args = a

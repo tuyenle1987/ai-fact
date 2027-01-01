@@ -22,6 +22,7 @@ def got(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ("memory", cli.memory),
         ("knowledge", cli.knowledge),
         ("progress", cli.progress),
+        ("board", cli.board),
     ]:
         monkeypatch.setattr(mod, "main", lambda argv, name=name: seen.__setitem__(name, argv))
     for c in cli.Connector:
@@ -41,8 +42,12 @@ def got(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ["knowledge", "add", "a fact", "--space", "s", "--topic", "t", "--source", "x", "--ref", "u", "--tags", "z"],
         ["knowledge", "search", "q", "-k", "2", "--since-days", "7", "--space", "s"],
         ["progress", "fix-bugs", "PROJ-1", "-1", "dev", "running"],
+        ["board", "post", "w", "PROJ-8", "1", "--", "x"],
         # a leading `--` is the module's to read, as it was the old script's: Click alone would drop it
-        *[[name, "--", "x"] for name in ("run", "orchestrate", "playbooks", "memory", "knowledge", "progress")],
+        *[
+            [name, "--", "x"]
+            for name in ("run", "orchestrate", "playbooks", "memory", "knowledge", "progress", "board")
+        ],
         ["memory", "--"],
         ["progress", "--", "w", "PROJ-1"],
         ["run", "w", "--", "PROJ-1"],
@@ -82,7 +87,7 @@ def test_an_unknown_connector_is_refused(got: dict[str, Any]) -> None:
 def test_help_lists_every_command_but_the_internal_one() -> None:
     r = runner.invoke(cli.app, ["--help"])
     assert r.exit_code == 0
-    for name in ("run", "playbooks", "memory", "knowledge", "progress", "connector", "setup", "serve"):
+    for name in ("run", "playbooks", "memory", "knowledge", "progress", "board", "connector", "setup", "serve"):
         assert f"  {name} " in r.output
     assert "orchestrate" not in r.output
 
@@ -159,6 +164,7 @@ GH_USAGE = (
         (["progress", "w", "PROJ-1"], 2, "usage: ai-fact progress <slug> <key> <step> [who] [status]\n"),
         (["memory", "remember", "dev"], 2, "nothing to remember\n"),
         (["knowledge", "drop"], 2, "unknown command: drop\n"),
+        (["board", "post", "w", "-", "one", "x"], 2, "step must be a number\n"),
         (["connector", "github"], 1, GH_USAGE + "\n"),
         (["connector", "github", "--selfcheck"], 0, "selfcheck OK\n"),
         (

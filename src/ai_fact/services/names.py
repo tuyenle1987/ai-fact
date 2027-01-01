@@ -2,6 +2,8 @@
 
 import re
 
+from ai_fact import paths
+
 
 def clean_slug(s: str | None) -> str:
     """Lowercase letters, digits and dashes: no '/', '.' or glob character reaches a path."""
@@ -10,5 +12,6 @@ def clean_slug(s: str | None) -> str:
 
 
 def clean_key(key: str | None) -> str:
-    """A ticket key: letters, digits and dashes only, so no space, '/' or '.' reaches the run's argv or log name."""
-    return re.sub(r"[^A-Za-z0-9-]", "", key or "")
+    """A ticket key: letters, digits and dashes only, so no space, '/' or '.' reaches the run's argv or log name.
+    One with no letter or digit is no ticket, as the board and the orchestrator read it (paths.clean_key)."""
+    return paths.clean_key(key or "")

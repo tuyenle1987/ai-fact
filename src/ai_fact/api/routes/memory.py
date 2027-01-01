@@ -12,7 +12,10 @@ from ai_fact.api.schemas import Error, KnowledgeTree, ReasonAnswer, Recall
 from ai_fact.services import memory
 
 router = APIRouter(route_class=CompatRoute, tags=["memory"])
-ReasonBody = Annotated[Any, Body(description="{agent, q}: the agent and the question it answers from its memory")]
+ReasonBody = Annotated[
+    Any,
+    Body(description="{agent, q}: the agent and the question it answers from a copy of its session, else its memory"),
+]
 
 
 @get_starting_with(router, "/api/ask", response_model=Recall)

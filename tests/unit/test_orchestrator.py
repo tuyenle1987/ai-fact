@@ -57,7 +57,7 @@ def agents(monkeypatch: pytest.MonkeyPatch) -> Agents:
 def notes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """What the note-taker was handed, instead of asking claude for playbook changes."""
     calls: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(pb, "meeting_changes", lambda *a: calls.append(a) or [])
+    monkeypatch.setattr(pb, "meeting_notes", lambda *a, **kw: calls.append(a) or ([], []))
     return calls
 
 
@@ -199,6 +199,74 @@ def test_a_meeting_turn_needs_a_session_and_a_claude(sandbox: Sandbox, monkeypat
 
     monkeypatch.setattr(orchestrator.claude, "agent_turn", slow)
     assert orchestrator.ask({"name": "dev"}, "hi", meeting=True) == ""
+
+
+# ---------- a side question from the page, like Claude Code's /btw ----------
+
+
+def test_a_side_question_goes_to_a_copy_of_the_agents_session_with_no_tools(sandbox: Sandbox) -> None:
+    sessions(sandbox).write_text('{"dev": "s1", "rev": "r1"}')
+    answer = orchestrator.side_question("dev", "what are you on?")
+    [call] = sandbox.claude_calls()
+    prompt = call["argv"][-1]
+    assert call["argv"] == [
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--resume", "s1", "--fork-session", "--no-session-persistence", prompt],
+    ]
+    assert prompt == (
+        "This is a side question from the person watching you work. You are a copy of your session, and the real one "
+        "may still be working: a command that shows no result yet is still running there, not lost. Answer briefly "
+        "from what you already know, including any task you are in the middle of. Do not continue the task. "
+        "No tools are available here.\n\n"
+        "Question: what are you on?"
+    )
+    assert answer == f"fake reply (session s1) to: {prompt[:60]}\ndone. LOOKS GOOD"
+
+
+def test_a_side_question_leaves_the_agents_session_as_it_was(sandbox: Sandbox) -> None:
+    orchestrator.ask({"name": "dev"}, "fix the cart")  # its first step makes its session, and the fake saves it
+    saved = sandbox.data / ".fake-claude" / "sessions"
+
+    def now() -> tuple[bytes, dict[str, str]]:
+        return sessions(sandbox).read_bytes(), {f.name: f.read_text() for f in saved.iterdir()}
+
+    before = now()
+    assert list(before[1]) == [json.loads(before[0])["dev"] + ".jsonl"]
+    assert orchestrator.side_question("dev", "what are you on?")
+    assert now() == before, "a side question changed the agent's session id or saved to a session"
+
+
+def test_a_side_question_does_not_wait_for_the_step_the_agent_is_running(sandbox: Sandbox) -> None:
+    sessions(sandbox).write_text('{"dev": "s1"}')
+    got: list[str | None] = []
+    with orchestrator.agent_free("dev", "w", "PROJ-9", 1):  # a task's step has the agent
+        th = threading.Thread(target=lambda: got.append(orchestrator.side_question("dev", "what are you on?")))
+        th.start()
+        th.join(10)
+        assert got, "the side question waited for the agent's lock"
+    assert (got[0] or "").startswith("fake reply (session s1)")
+
+
+def test_a_side_question_with_no_session_or_no_answer_is_none(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert orchestrator.side_question("dev", "what now?") is None
+    assert sandbox.claude_calls() == []
+    assert not sessions(sandbox).exists(), "a side question made the agent a session"
+    sessions(sandbox).write_text('{"dev": "s1"}')
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fail")  # "error: session gone" on stderr, exit 1
+    assert orchestrator.side_question("dev", "what now?") is None
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "silent", "exit 0")))
+    assert orchestrator.side_question("dev", "what now?") is None, "an empty reply is no answer"
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(sandbox.home / "no-claude"))
+    assert orchestrator.side_question("dev", "what now?") is None
+
+    def slow(prompt: str, *, session_id: str, timeout: float = 120) -> tuple[int, str]:
+        raise subprocess.TimeoutExpired("claude", timeout)
+
+    monkeypatch.setattr(orchestrator.claude, "side_question", slow)
+    assert orchestrator.side_question("dev", "what now?") is None
+    assert json.loads(sessions(sandbox).read_text()) == {"dev": "s1"}
 
 
 def test_a_broken_session_map_reads_as_empty(sandbox: Sandbox) -> None:
@@ -470,10 +538,10 @@ def test_a_turn_that_failed_says_nothing(agents: Agents, notes: list[tuple[Any, 
 def test_a_note_taker_that_fails_does_not_fail_the_meeting(
     agents: Agents, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fails(*a: Any) -> list[dict[str, Any]]:
+    def fails(*a: Any, **kw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         raise RuntimeError("claude exited with code 1 and no answer")
 
-    monkeypatch.setattr(pb, "meeting_changes", fails)
+    monkeypatch.setattr(pb, "meeting_notes", fails)
     orchestrator.meeting([DEV], "w", "PROJ-1", HIST)
     assert "(the note-taker stopped: claude exited with code 1 and no answer)" in capsys.readouterr().out
 

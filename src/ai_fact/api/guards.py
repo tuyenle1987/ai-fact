@@ -1,6 +1,7 @@
-"""The checks in front of every route, as the old server made them: only GET and POST exist, and a POST must
-come from this page. The server reads any body as JSON, so the Origin check is what stops a cross-site form,
-a text/plain post or another page's fetch; binding 127.0.0.1 alone does not."""
+"""The checks in front of every route: the Host must name this server, only GET and POST exist, a POST must come
+from this page and no request from another one. The server reads any body as JSON and /api/ask writes on a GET, so
+these stop a cross-site form, <img> or fetch; binding 127.0.0.1 alone does not. Nor does it stop DNS rebinding: a
+page whose own name resolves to 127.0.0.1 reads every GET as same-origin, and only its Host header gives it away."""
 
 import html
 from http import HTTPStatus
@@ -17,6 +18,21 @@ def origin_ok(scope: Scope) -> bool:
     server = scope.get("server")
     port = server[1] if server else None
     return bool(origin) and origin in (f"http://localhost:{port}", f"http://127.0.0.1:{port}")
+
+
+def host_ok(scope: Scope) -> bool:
+    """This server's own name, on the port it answers on: localhost:<port> or 127.0.0.1:<port>."""
+    server = scope.get("server")
+    port = server[1] if server else None
+    return Headers(scope=scope).get("host") in (f"localhost:{port}", f"127.0.0.1:{port}")
+
+
+def cross_site(scope: Scope) -> bool:
+    """A browser sent this for another page: an Origin that is not this page's, or a Sec-Fetch-Site other than
+    same-origin or none (typed in, a bookmark). A cross-site <img> or link sends no Origin, only Sec-Fetch-Site."""
+    headers = Headers(scope=scope)
+    foreign = "origin" in headers and not origin_ok(scope)
+    return foreign or headers.get("sec-fetch-site", "none") not in ("same-origin", "none")
 
 
 def unsupported(method: str) -> Response:
@@ -40,11 +56,14 @@ class SameOriginOnly:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            if not host_ok(scope):  # first, for every method and path: a GET reads saved state and /api/ask writes
+                await JSONResponse({"error": "host not allowed (local only)"}, 403)(scope, receive, send)
+                return
             method = scope["method"]
             if method not in ("GET", "POST"):
                 await unsupported(method)(scope, receive, send)
                 return
-            if method == "POST" and not origin_ok(scope):
+            if (method == "POST" and not origin_ok(scope)) or cross_site(scope):
                 await JSONResponse({"error": "origin not allowed (same-origin only)"}, 403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)

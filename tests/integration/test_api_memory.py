@@ -1,6 +1,8 @@
 """Agent memory and the system index: GET /api/ask, /api/knowledge and /api/search, and POST /api/reason."""
 
+import json
 import subprocess
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -8,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_fact import claude, memory
-from tests.conftest import Sandbox, script
+from tests.conftest import FAKE_CLAUDE, Sandbox, script
 from tests.integration.api_client import page_client
 
 INDEX = [  # (text, space, topic) of the system index
@@ -38,6 +40,13 @@ def texts(res: dict[str, Any]) -> list[str]:
 def asked(agent: str) -> list[str]:
     """What asking an agent added to its memory."""
     return [r["text"] for r in memory.recall(agent, "", k=50, kinds=["qa"])["results"]]
+
+
+def sessions(sandbox: Sandbox, ids: dict[str, str]) -> None:
+    """Each agent's session id, as the orchestrator keeps them."""
+    f = sandbox.data / "runs" / "agent-sessions.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(ids))
 
 
 # ---------- GET /api/ask ----------
@@ -121,8 +130,44 @@ def test_an_agent_reasons_from_its_persona_and_its_memory(api: TestClient, sandb
         "Answer in a few sentences, only from your memory. If your memory doesn't cover it, say so plainly."
     )
     answer = f"fake reply (session ) to: {prompt[:60]}\ndone. LOOKS GOOD"
-    assert (r.status_code, r.json()) == (200, {"agent": "dev", "answer": answer, "used": 1})
+    assert (r.status_code, r.json()) == (200, {"agent": "dev", "answer": answer, "used": 1, "mode": "memory"})
     assert asked("dev") == [f"Q: what about the null check? — A(reasoned): {answer}"]
+
+
+def test_an_agent_with_a_session_answers_from_a_copy_of_it(api: TestClient, sandbox: Sandbox) -> None:
+    sessions(sandbox, {"dev": "s1"})
+    memory.remember("dev", "fixed the null check", {}, kind="output")
+    r = api.post("/api/reason", json={"agent": "dev", "q": "what are you on?"})
+
+    [call] = sandbox.claude_calls()  # the copy answered: no call from memory
+    prompt = call["argv"][-1]
+    assert call["argv"] == [
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--resume", "s1", "--fork-session", "--no-session-persistence", prompt],
+    ]
+    assert prompt.startswith("This is a side question from the person watching you work.")
+    assert prompt.endswith("\n\nQuestion: what are you on?")
+    answer = f"fake reply (session s1) to: {prompt[:60]}\ndone. LOOKS GOOD"
+    assert (r.status_code, r.json()) == (200, {"agent": "dev", "answer": answer, "used": 0, "mode": "session"})
+    assert asked("dev") == [f"Q: what are you on? — A(reasoned): {answer}"]
+    assert json.loads((sandbox.data / "runs" / "agent-sessions.json").read_text()) == {"dev": "s1"}
+
+
+def test_when_the_copy_of_its_session_fails_the_agent_answers_from_memory(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions(sandbox, {"dev": "s1"})
+    memory.remember("dev", "fixed the null check", {}, kind="output")
+    fork_fails = f'case " $* " in *" --fork-session "*) export FAKE_CLAUDE_MODE=fail;; esac\nexec "{sys.executable}" "{FAKE_CLAUDE}" "$@"'
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "claude-no-fork", fork_fails)))
+    r = api.post("/api/reason", json={"agent": "dev", "q": "the null check?"})
+
+    side, mem = (c["argv"] for c in sandbox.claude_calls())
+    assert side[-5:-1] == ["--resume", "s1", "--fork-session", "--no-session-persistence"]
+    assert mem == ["-p", "--model", "opus", mem[-1]]
+    answer = f"fake reply (session ) to: {mem[-1][:60]}\ndone. LOOKS GOOD"
+    assert (r.status_code, r.json()) == (200, {"agent": "dev", "answer": answer, "used": 1, "mode": "memory"})
+    assert asked("dev") == [f"Q: the null check? — A(reasoned): {answer}"]
 
 
 def test_the_page_gets_the_whole_answer_and_memory_keeps_its_first_300_characters(

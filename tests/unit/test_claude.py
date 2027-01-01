@@ -57,6 +57,13 @@ def test_agent_argv_resumes_and_a_meeting_forks_without_saving(bin_: str) -> Non
     assert "--append-system-prompt" not in forked
 
 
+def test_a_side_question_asks_a_copy_of_the_session_that_has_no_tools_and_is_never_saved(bin_: str) -> None:
+    assert claude.side_argv(prompt="what now?", session_id="s1") == [
+        *[bin_, "-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--resume", "s1", "--fork-session", "--no-session-persistence", "what now?"],
+    ]
+
+
 def test_job_argv(bin_: str) -> None:
     base = [bin_, "-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""]
     base += ["--no-session-persistence", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -96,8 +103,9 @@ def test_every_call_runs_in_the_data_dir_with_ai_fact_first_on_path(sandbox: San
     job.stdin.close()
     job.stdout.read()
     job.wait()
+    claude.side_question("what now?", session_id="s")
     calls = sandbox.claude_calls()
-    assert len(calls) == 5
+    assert len(calls) == 6
     for c in calls:
         assert Path(c["cwd"]).resolve() == sandbox.data.resolve()
         assert c["path"].split(os.pathsep)[0] == str(sandbox.data / "bin")
@@ -113,6 +121,15 @@ def test_agent_turn_returns_the_reply_or_the_error(sandbox: Sandbox, monkeypatch
         1,
         "error: session gone",
     )
+
+
+def test_a_side_question_returns_the_reply_and_never_the_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert claude.side_question("what now?", session_id="s9") == (
+        0,
+        "fake reply (session s9) to: what now?\ndone. LOOKS GOOD",
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fail")
+    assert claude.side_question("what now?", session_id="s9") == (1, ""), "what claude printed on stderr is no answer"
 
 
 def test_a_missing_binary_raises_file_not_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -22,14 +22,45 @@ WRITE = re.compile(
     r"GRANT|REVOKE|CALL|LOAD|SET|USE|LOCK|UNLOCK|HANDLER|START|COMMIT|OUTFILE|DUMPFILE)\b",
     re.I,
 )
+# Read by the server and by the mysql client, which splits statements and runs \ commands (\! is a shell) itself.
+# A \ is refused anywhere: whether it escapes the next character depends on the quote and on the server's sql_mode
+# (NO_BACKSLASH_ESCAPES ends a '...' at it, ANSI_QUOTES makes "..." a name), which the gate cannot see.
+QUOTED = re.compile(r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`""")
+# /*! and /*M! run their text, /*+ is a hint the server reads with its own rules: none of them is skipped
+COMMENT = re.compile(r"#[^\n]*|--(?=[ \t\n\r\v\f]|\Z)[^\n]*|/\*(?![!+]|[Mm]!)(?s:.*?)\*/")
+LINE_START_COMMENT = re.compile(r"\n\s*(#|--)")  # older clients drop such a line, */ and all, inside a /* */
+# Under GBK, BIG5 or SJIS a byte above 0x7f can take the next byte into its character, a ` too. The client is
+# pinned to utf8mb4 below, but a server that skips the client's character set reads with its own.
+SWALLOWED = re.compile(r"[^\x00-\x7f]`")
+READ_ONLY = "SET SESSION TRANSACTION READ ONLY"
+
+
+def code_only(sql: str) -> str | None:
+    """sql with each string, quoted name and comment blanked; None when the client and server could cut it apart."""
+    if "\\" in sql or SWALLOWED.search(sql):
+        return None
+    out: list[str] = []
+    i = 0
+    while i < len(sql):
+        if m := QUOTED.match(sql, i) or COMMENT.match(sql, i):
+            if m.group().startswith("/*") and LINE_START_COMMENT.search(m.group()):
+                return None
+            out.append(" ")
+            i = m.end()
+        elif sql[i] in "'\"`" or sql.startswith(("--", "/*"), i):
+            return None  # a quote or /* that never ends, -- with no space after it, /*!, /*+
+        else:
+            out.append(sql[i])
+            i += 1
+    return "".join(out)
 
 
 def is_read_only(sql: str) -> bool:
-    """True only if sql is a single read statement. Strips strings/comments first so a
-    word like 'update' inside a literal can't trip it, and a write keyword can't hide."""
-    bare = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|--[^\n]*|#[^\n]*|/\*.*?\*/", " ", sql, flags=re.S)
-    if ";" in bare.strip().rstrip(";"):
-        return False  # more than one statement
+    """True only if sql is a single read statement. Strings and comments are blanked first, as mysql reads them, so
+    a word like 'update' inside a literal can't trip it, and a write keyword can't hide."""
+    bare = code_only(sql)
+    if bare is None or ";" in bare.strip().rstrip(";"):
+        return False  # unsure, or more than one statement
     return bool(READ_OK.match(bare)) and not WRITE.search(bare)
 
 
@@ -51,8 +82,10 @@ def main(argv: list[str] | None = None) -> None:
     cnf = os.path.expanduser(os.environ.get("MYSQL_CNF", "~/.my.cnf"))
     argv = ["mysql"]
     if Path(cnf).exists():
-        argv.append(f"--defaults-extra-file={cnf}")
-    argv += ["--batch", "-e", sql]
+        argv.append(f"--defaults-extra-file={cnf}")  # mysql reads it only as the first argument
+    # utf8mb4 over any in the cnf: the client cuts statements by its character set, and under GBK or BIG5 it cuts
+    # them where the gate does not. The init command makes the server refuse a table write the gate missed.
+    argv += ["--default-character-set=utf8mb4", f"--init-command={READ_ONLY}", "--batch", "-e", sql]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     except FileNotFoundError:

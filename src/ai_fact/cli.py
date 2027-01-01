@@ -16,7 +16,7 @@ from typing import Annotated, Any
 import typer
 import typer.core
 
-from ai_fact import knowledge, memory, orchestrator, paths, playbooks, progress, runner
+from ai_fact import board, knowledge, memory, orchestrator, paths, playbooks, progress, runner
 from ai_fact.connectors import github, mysql, postgres, temporal
 
 app = typer.Typer(
@@ -82,6 +82,12 @@ def knowledge_cmd(ctx: typer.Context) -> None:
 def progress_cmd(ctx: typer.Context) -> None:
     """Report a workflow step to the 3D factory: progress <slug> <key> <step> [who] [status]."""
     progress.main(ctx.args)
+
+
+@app.command("board", cls=RawArgs, context_settings=PASS_THROUGH)
+def board_cmd(ctx: typer.Context) -> None:
+    """A task's board: board post <slug> <KEY or -> <step> <text...> | board show <slug> <KEY or ->."""
+    board.main(ctx.args)
 
 
 class Connector(StrEnum):

@@ -1,9 +1,9 @@
 """The team meeting once a run's agents are done, across the orchestrator and the playbooks.
 
-Each agent speaks hearing the ones before it, then answers everyone once; its changes wait for a person;
-approving writes exactly the diff shown (to a hand-made skill too); approved rules reach every later step of
-that workflow; a workflow's own skill is skipped. Agents and the note-taker answer in-process, as in the old
-self-check, so a test can kill a run mid-meeting.
+Each agent speaks hearing the ones before it, then answers everyone once; its changes wait for a person, and
+its facts worth keeping go into the knowledge store at once; approving writes exactly the diff shown (to a
+hand-made skill too); approved rules reach every later step of that workflow; a workflow's own skill is skipped.
+Agents and the note-taker answer in-process, as in the old self-check, so a test can kill a run mid-meeting.
 """
 
 import contextlib
@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from ai_fact import orchestrator, paths
+from ai_fact import knowledge, memory, orchestrator, paths
 from ai_fact import playbooks as pb
 from tests.conftest import Sandbox
 
@@ -168,6 +168,101 @@ def test_approving_writes_exactly_the_diff_shown_and_only_once(met_twice: str, h
 @pytest.mark.usefixtures("met_twice")
 def test_the_square_shows_what_was_said(sandbox: Sandbox) -> None:
     assert any(json.loads(ln).get("said") for ln in (sandbox.data / "runs" / "progress.jsonl").read_text().splitlines())
+
+
+# ---------- facts worth keeping ----------
+
+FACT = {"text": "the orders table has 75M rows", "space": "database", "topic": "orders"}
+
+
+def facts() -> list[dict[str, Any]]:
+    """Every entry of the shared knowledge store, newest first."""
+    return memory.recall(knowledge.SCOPE, k=50, kinds=["index"])["results"]
+
+
+def test_the_meetings_facts_go_into_the_knowledge_store_without_approval(team: Team) -> None:
+    team.note_taker({"changes": [], "facts": [FACT]})
+    orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)
+    assert "Also list up to 5 facts worth keeping for later tasks" in team.notes[0]
+    [r] = memory.recall(knowledge.SCOPE, "orders table", kinds=["index"])["results"]
+    assert (r["text"], r["meta"]) == (
+        "the orders table has 75M rows",
+        {"space": "database", "topic": "orders", "source": "meeting", "ref": "w PROJ-7"},
+    )
+    assert pb.load("proposals.json", []) == [], "a fact was made a change that waits for a person"
+
+
+def test_a_fact_stored_word_for_word_is_not_saved_again(team: Team) -> None:
+    team.note_taker({"changes": [], "facts": [FACT]})
+    orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)
+    team.note_taker({"changes": [], "facts": [FACT, dict(FACT, text="the orders table has 76M rows")]})
+    orchestrator.meeting(STEPS, "w", "PROJ-7b", HIST)
+    assert [r["text"] for r in facts()] == ["the orders table has 76M rows", "the orders table has 75M rows"]
+
+
+def test_a_copy_saved_before_the_embedder_came_is_still_found_word_for_word(team: Team) -> None:
+    team.note_taker({"changes": [], "facts": [FACT]})
+    orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)  # no embedder: saved with no vector
+    memory.set_embedder("fake", lambda ts: [[1.0, float(len(t))] for t in ts])
+    memory.remember(knowledge.SCOPE, "the cart table has 2M rows", {"space": "database"}, kind="index")
+    orchestrator.meeting(STEPS, "w", "PROJ-7b", HIST)
+    assert [r["text"] for r in facts()].count(FACT["text"]) == 1
+
+
+def test_a_copy_below_newer_entries_is_still_found_word_for_word(team: Team) -> None:
+    team.note_taker({"changes": [], "facts": [FACT]})
+    orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)
+    for i in range(6):  # newer, and holding the fact's words: a top few would show only these
+        memory.remember(knowledge.SCOPE, f"the orders table has {i} indexes", {}, kind="index")
+    orchestrator.meeting(STEPS, "w", "PROJ-7b", HIST)
+    assert [r["text"] for r in facts()].count(FACT["text"]) == 1
+
+
+def test_at_most_five_facts_each_cut_to_500_characters(team: Team) -> None:
+    seven = [
+        {"text": " \n "},
+        {"text": "y" * 900, "space": " ", "topic": ""},
+        {"text": "fact\x07 1\n  on two lines", "space": "CI Jobs", "topic": "Slow Steps!"},
+        *({"text": f"fact {i}"} for i in range(2, 6)),
+    ]
+    team.note_taker({"changes": [], "facts": seven})
+    orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)
+    assert {r["text"]: (r["meta"]["space"], r["meta"]["topic"]) for r in facts()} == {
+        "y" * 500: ("unfiled", "general"),
+        "fact 1 on two lines": ("ci-jobs", "slow-steps"),
+        "fact 2": ("unfiled", "general"),
+        "fact 3": ("unfiled", "general"),
+        "fact 4": ("unfiled", "general"),
+    }, "the blank one dropped, the sixth past the cap"
+
+
+def test_an_answer_without_facts_still_offers_its_playbook_changes(team: Team) -> None:
+    rows, saved = pb.meeting_notes("w", "PROJ-7", [["dev", "x"]], "step 1 [dev]: x")
+    assert [r["targets"] for r in rows] == [["hand-made"], ["log-checks"]], "the same changes as before"
+    assert (saved, facts()) == ([], [])
+
+
+def fits(schema: dict[str, Any], value: Any) -> bool:
+    """value against the parts of JSON Schema CHANGES uses (type, required, properties, items), as claude's
+    --json-schema holds an answer to it: the fakes answer in-process or never read the schema."""
+    kind = schema.get("type")
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "array":
+        return isinstance(value, list) and all(fits(schema["items"], v) for v in value)
+    if kind == "object":
+        props = schema.get("properties", {})
+        have = isinstance(value, dict) and all(k in value for k in schema.get("required", []))
+        return have and all(fits(props[k], v) for k, v in value.items() if k in props)
+    return True
+
+
+def test_the_note_takers_schema_takes_an_answer_without_facts_or_with_bare_ones() -> None:
+    assert fits(pb.CHANGES, FOUR_CHANGES), "an answer from before facts"
+    assert fits(pb.CHANGES, {"changes": [], "facts": [{"text": "the orders table has 75M rows"}]}), "text alone"
+    assert fits(pb.CHANGES, {"changes": [], "facts": [FACT]})
+    assert not fits(pb.CHANGES, {"facts": [FACT]}), "changes stays required"
+    assert not fits(pb.CHANGES, {"changes": [], "facts": [{"space": "database"}]}), "a fact needs its text"
 
 
 # ---------- what an approved change may hold ----------

@@ -67,10 +67,29 @@ def logs_dir() -> Path:
     return data_dir() / "logs"
 
 
+def clean_key(key: str) -> str:
+    """A ticket key cut to letters, digits and dashes. One with no letter or digit is no ticket, which the board
+    command and the run log's marker write as '-': the orchestrator and the server read a key this way too."""
+    k = re.sub(r"[^A-Za-z0-9-]", "", key)
+    return k if re.search(r"[A-Za-z0-9]", k) else ""
+
+
+def clean_names(slug: str, key: str = "") -> tuple[str, str]:
+    """A task's slug and ticket key (clean_key) cut to what a file name may hold: neither leaves the logs dir, and
+    an allow rule built from them (board.allow_rule) holds nothing else. A slug that cleans to nothing is "item", as
+    on the page, so no field of the board command is empty and the shell never shifts the rest."""
+    return re.sub(r"[^A-Za-z0-9_-]", "", slug) or "item", clean_key(key)
+
+
 def log_file(slug: str, key: str = "") -> Path:
     """logs/<slug>.log, or logs/<slug>__<KEY>.log for a ticket, so tickets running at once never share a log."""
-    name = re.sub(r"[^A-Za-z0-9_-]", "", slug) + (f"__{re.sub(r'[^A-Za-z0-9-]', '', key)}" if key else "")
-    return logs_dir() / f"{name}.log"
+    s, k = clean_names(slug, key)
+    return logs_dir() / (f"{s}__{k}.log" if k else f"{s}.log")
+
+
+def board_file(slug: str, key: str = "") -> Path:
+    """A task's board (board.py): its run log's name with .board.jsonl."""
+    return log_file(slug, key).with_suffix(".board.jsonl")
 
 
 def report_file(slug: str, stamp: str) -> Path:

@@ -45,6 +45,21 @@ def test_log_file_per_ticket_strips_unsafe_characters(sandbox: Sandbox) -> None:
     assert paths.log_file("../w", "PROJ/../1") == sandbox.data / "logs" / "w__PROJ1.log"
 
 
+def test_a_board_file_is_its_run_logs_name_with_board_jsonl(sandbox: Sandbox) -> None:
+    assert paths.board_file("w") == sandbox.data / "logs" / "w.board.jsonl"
+    assert paths.board_file("w", "PROJ-1") == sandbox.data / "logs" / "w__PROJ-1.board.jsonl"
+    assert paths.board_file("../w", "PROJ/../1") == sandbox.data / "logs" / "w__PROJ1.board.jsonl"
+    assert paths.clean_names("../w", "PROJ-1 *) Bash(rm") == ("w", "PROJ-1Bashrm"), "the cleaning both files share"
+
+
+def test_a_key_with_no_letter_or_digit_is_no_ticket(sandbox: Sandbox) -> None:
+    for key in ("-", "--", "***", " "):  # '-' is how the board command and the run log's marker write no ticket
+        assert paths.log_file("w", key) == sandbox.data / "logs" / "w.log", key
+        assert paths.board_file("w", key) == sandbox.data / "logs" / "w.board.jsonl", key
+    assert paths.clean_names("w", "-1") == ("w", "-1")
+    assert paths.clean_names("***", "-") == ("item", ""), "a slug that cleans to nothing gets the page's name for one"
+
+
 def test_db_and_model_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert paths.embed_model() == paths.DEFAULT_MODEL
     monkeypatch.setenv("AI_FACT_DB", str(tmp_path / "other.db"))

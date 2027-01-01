@@ -19,6 +19,8 @@ src/ai_fact/
   memory.py         per-agent memory in SQLite, and `ai-fact memory`
   knowledge.py      the system-wide index, `ai-fact knowledge`
   progress.py       `ai-fact progress`: which step a workflow is on
+  board.py          a task's board, `ai-fact board`: what its agents and the person post
+  taskstats.py      a task's numbers (times, waits, review rounds), saved in index.db
   connectors/       read-only wrappers for gh/git, mysql, psql and temporal
   examples/seed.json  the starter examples `ai-fact setup` copies
   static/           the built page (gitignored, shipped in the wheel)
@@ -47,8 +49,9 @@ runs/agent-sessions.json  each agent's claude session id
 runs/progress.jsonl       step-by-step progress the 3D factory shows
 runs/locks/               one lock per agent: an agent does one step at a time
 logs/<slug>[__<KEY>].log  a run's log; logs/<slug>-<stamp>.md its report
+logs/<slug>[__<KEY>].board.jsonl  a task's board: one post per line, kept like the log
 playbooks/                what discovery found, drafts, proposals, the archive
-index.db                  agent memory and the system index ($AI_FACT_DB overrides it)
+index.db                  agent memory, the system index and finished tasks' numbers ($AI_FACT_DB overrides it)
 runs.jsonl                one line per finished watcher or workflow run
 bin/ai-fact               what agents run when a prompt says `ai-fact ...`
 ```
@@ -72,6 +75,7 @@ on PATH), `AI_FACT_MODEL` (the embedder model), `AI_FACT_DB` (the database file)
 | `ai-fact playbooks discover\|prune` | the playbook jobs |
 | `ai-fact memory ...`, `ai-fact knowledge ...` | what agents call to remember and search |
 | `ai-fact progress <slug> <key> <step> [who] [status]` | what agents call to report a step |
+| `ai-fact board post <slug> <KEY or -> <step> <text...>`, `ai-fact board show <slug> <KEY or ->` | what an agent calls to post on its task's board; `show` prints it |
 | `ai-fact connector <github\|mysql\|postgres\|temporal> ...` | the read-only connectors |
 
 The commands agents and launchd call hand every argument after the command (for `connector`,
@@ -95,12 +99,13 @@ pinned the same way.
    the stream as it comes, then writes the report, a `runs.jsonl` line and the agent's memory.
 4. A workflow (`kind: workflow`) with steps starts `ai-fact orchestrate` as a child process.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
-   `--resume` after), handed what the steps before it said. A review loop repeats up to its
-   cap. A human step stops the run, and the next `ai-fact run` picks up after it; a reply
-   that says NEEDS YOU stops it too.
+   `--resume` after), handed the task's board (below): what the steps before it said and what
+   anyone posted. A review loop repeats up to its cap. A human step stops the run, and the
+   next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too.
 5. When the agents are done they hold a team meeting on forked sessions that are never saved
    (`--fork-session --no-session-persistence`). A note-taker turns it into playbook changes
-   that wait in the page for a person to approve.
+   that wait in the page for a person to approve, and into facts worth keeping, which go into
+   the system index at once (below).
 6. A pipeline run (`kind: pipeline`) starts `ai-fact playbooks <job>` instead.
 7. The run ends with a `=== end: <status> ===` line; the page stops tailing there.
 
@@ -108,6 +113,14 @@ Every claude call is built in `claude.py` and runs with the data dir as its work
 and with the data dir's `bin/` first on PATH: it holds one `ai-fact` that runs this install, so
 the commands in a prompt reach it, and nothing else (no venv `python3`) is put ahead of the
 agent's own tools.
+
+The page's ask panel (click an agent in its building) puts a side question to that agent the way
+Claude Code's `/btw` does: `POST /api/reason` resumes a copy of the agent's session that is never
+saved (`--resume <id> --fork-session --no-session-persistence`), with no tools and no MCP servers
+(`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no agent lock, so a step running in
+that session goes on and the question does not wait for it. With no session yet, or when the copy
+fails or times out, the agent answers from its persona and recalled memory instead; the reply's
+`mode` (`session` or `memory`) says which, and the panel shows it.
 
 ## The server
 
@@ -118,7 +131,39 @@ and `api/guards.py` hold in one place: an exact route that takes no query parame
 when the URL has a query string; any POST reads its JSON body before its path, so bad JSON is a
 400 even on an unknown path; a body is read as the page sent it (`body.get(...)`, no 422 for a
 wrong shape: the old handler's 400 or 500 instead); a method other than GET or POST gets the
-stdlib's HTML 501 page; a POST whose Origin is not this server is refused (403).
+stdlib's HTML 501 page; a POST whose Origin is not this server is refused (403). Before any of
+that, on every method and path, a request whose Host is not `localhost:<port>` or `127.0.0.1:<port>`
+is refused (403, "host not allowed (local only)"): a DNS-rebinding page, whose own name resolves
+to 127.0.0.1, reads every GET as same-origin, and only its Host gives it away. A request a
+browser marks as another origin's (an Origin that is not this page's, or `Sec-Fetch-Site` other
+than `same-origin` or `none`) is refused too, a GET included, since `/api/ask` writes on a GET.
+
+## The connectors
+
+`ai-fact connector <name> ...` runs its tool only when its check shows the command is a read,
+and refuses anything it cannot be sure of.
+
+- **mysql** and **postgres** take one statement that starts with a read (`SELECT`, `SHOW`,
+  `DESCRIBE`, `EXPLAIN`, `WITH`; also `DESC` for mysql, `TABLE` and `VALUES` for postgres) and
+  holds no write word once strings, quoted names and comments are blanked the way the server
+  reads them. mysql refuses a backslash anywhere, its executable comments (`/*!`, `/*M!`) and
+  its hints (`/*+`); postgres follows the server's lexer (nested comments, `E'...'`, dollar
+  quotes) and refuses a backslash in a `'...'` string. Each then sets the session read-only
+  before the query (`--init-command=SET SESSION TRANSACTION READ ONLY`, with the client pinned
+  to `utf8mb4`; `psql -c "SET default_transaction_read_only = on"`), a backstop for a table
+  write the check missed. The login comes from the client's own files or environment, never
+  this app.
+- **github** runs `gh` only for listed reads (`pr` list, view, diff, checks and status; `issue`,
+  `release` and `run` list and view; `repo view`; `search`), with no `--jq` that reads the
+  environment and, outside search (where `--repo` only filters the results), no repo or URL on a
+  host other than github.com or `$GH_HOST`: gh would send that host its token. It runs `git` only
+  for a read verb after any `-C <dir>`, without the options that write a file, run a pager, a diff
+  or filter program or gpg, or print a file from outside the repo; git runs with `--no-pager`,
+  `--no-optional-locks`, the repo's fsmonitor and hooks off, no embedded bare repo and no lazy
+  fetch. A repo's own filter driver has no switch, so read only repos you trust.
+- **temporal** runs only whole command paths that read (workflow, schedule, task-queue, batch,
+  `operator cluster` and `env list` reads), without the options that send the API key or the
+  payloads to another server, turn TLS off, or read another config or a local file.
 
 ## The page
 
@@ -135,6 +180,48 @@ that sentence out. To work on it, run
 `npm run dev` in `web/` (a watching build) next to `uv run ai-fact serve`. There is no Vite dev
 server on purpose: its page would POST from another origin, and the server refuses those.
 
+## A task's board and its numbers
+
+A task is one workflow on one ticket. Its board, `logs/<slug>__<KEY>.board.jsonl`
+(`logs/<slug>.board.jsonl` with no ticket), holds one post per line: `{at, who, step, kind,
+text}`. The orchestrator posts each step's reply (kind `step`), an agent posts with `ai-fact
+board post` (kind `post`, named after its step in the run-spec), the person posts through
+`POST /api/board` (kind `person`), and the meeting posts its outcome (kind `meeting`). A post is
+at most 4,000 characters: a step's reply keeps its end, where its summary is, and any other post
+keeps its start. Every agent step's prompt carries the newest posts that fit in 60,000 bytes of
+UTF-8, names, indents and the cut note included: claude gets the prompt as one argument, which
+Linux caps at 128 KiB. Its one extra allow rule, `Bash(ai-fact board post <slug> <KEY> <n> *)`
+built from the cleaned names, lets it post only to its own task, as its own step. A key with no
+letter or digit counts as no ticket for the board command, the orchestrator (its state file and
+progress lines) and the server alike, so `-` in the command always means the task's no-ticket
+board. Each NUL, and each lone surrogate (what a byte that is not UTF-8 becomes in an argument),
+is stored and read as U+FFFD in every field, since an argument ends at a NUL and UTF-8 has no
+lone surrogate; the orchestrator cleans a step's reply once, so the agent's memory and the
+meeting get the same text. A line that is not a JSON object with a string `text` (a torn one,
+say) is skipped. The orchestrator reads the board once the step's agent is free; if the board
+cannot be read, it hands on the step replies this run holds, and a reply the board could not
+take is handed on after what it could read. The board is kept like the log, and a later run on
+the same ticket adds to it. `POST /api/board` refuses a factory that is not installed, as
+starting a run does.
+
+A task's numbers (`taskstats.py`) are measured by code, never guessed by an agent: total time,
+time waiting on a person, time per step and time to the first PR link posted, from the times
+the orchestrator writes in `runs/progress.jsonl` (marked `from: orchestrator`; a line an agent
+writes with `ai-fact progress` counts for nothing) and on the board, and the review rounds the
+orchestrator counted, added up over every run of the task (a re-run after a gate restarts the
+loop, not the count). A task's life starts after the ticket's last finished run, so a second
+task on the same ticket starts fresh. When a task finishes, its numbers are saved once, one row
+each, in table `task_stats` of `index.db`. The meeting hears the step replies as before, plus
+this task's other posts (not an earlier task's on the same ticket) and the numbers next to the
+factory's typical ones: each number's median over its last 20 finished tasks.
+`GET /api/board?slug=&key=` gives the posts, the numbers so far and the typical numbers; the
+task pop-up does not show them yet.
+
+The note-taker also picks up to 5 facts worth keeping from what the run measured or found (a
+table's size, a slow query). Each, cut to 500 characters, goes into the system index (kind
+`index`, source `meeting`, ref `<slug> <KEY>`) without approval; a fact already stored word for
+word is skipped.
+
 ## Tests
 
 `uv run pytest` runs `tests/unit` and `tests/integration`; every check of the old
@@ -146,7 +233,7 @@ claude. The fake's modes (`FAKE_CLAUDE_MODE=echo|fail`, the default answers) are
 the top of `tests/fakes/fake_claude.py`.
 
 In `web/`, `npm test` runs Vitest (the generators, the saved state and its old keys, the
-pop-ups in jsdom) and `npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`,
+pop-ups and the factory's ask panel in jsdom) and `npm run e2e` runs Playwright against a real `ai-fact serve` from `.venv`,
 in its own sandbox (tmp HOME and data dir, the fake claude, a fake launchctl). Locally it uses
 the installed Google Chrome; CI installs Playwright's chromium.
 

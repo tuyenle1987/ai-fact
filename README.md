@@ -30,8 +30,9 @@ Requirements: **Python 3.12+**, [uv](https://docs.astral.sh/uv/) (or pip), **Nod
 to build the page, and the **Claude Code CLI** (`claude`) for actually running
 playbooks/workflows.
 
-Your data lives in `~/.ai-fact` (or `$AI_FACT_HOME`): `config.json`, `runs/`, `logs/`,
-`playbooks/`, `index.db`, `runs.jsonl`. The code folder holds only code, so it can live
+Your data lives in `~/.ai-fact` (or `$AI_FACT_HOME`): `config.json`, `runs/`, `logs/`
+(run logs, reports, and each task's board, `<slug>__<KEY>.board.jsonl`), `playbooks/`,
+`index.db`, `runs.jsonl`. The code folder holds only code, so it can live
 anywhere. Install from the UI writes the absolute path of the installed `ai-fact`
 command into the launchd job, and your `AI_FACT_HOME` when the server runs with one.
 
@@ -81,6 +82,12 @@ remembers **everything that flows through it** — tagged by `kind`:
 ask ("Yesterday", "This week", or a free question). "What did you do yesterday" is the
 time filter (`--since-days 1`), exact and model-free.
 
+**Ask (reason)** in that panel asks the agent itself, the way Claude Code's `/btw` does:
+a copy of its Claude Code session, as it stands when you ask, answers with no tools. The
+copy is never saved, and a step the agent is running is not interrupted or waited for. An
+agent with no session yet, or whose copy fails or times out, answers from its memory
+instead; the panel says which one answered.
+
 Recall is **recency + keyword** out of the box (zero deps). For semantic ("what did we
 learn about X") recall, turn on a local embedder once:
 
@@ -102,18 +109,28 @@ embedder is on). This is how an agent reuses what the playbooks have indexed.
 
 ## Safety
 
-- The server binds **127.0.0.1 only** and is single-user.
+- The server binds **127.0.0.1 only** and is single-user. It answers only a request
+  addressed to `localhost:<port>` or `127.0.0.1:<port>`, so a page on another name that
+  resolves to 127.0.0.1 is refused. It also refuses a POST whose Origin is not its own
+  page's, and any request a browser marks as sent from another origin.
 - Install paths are refused unless they are the slug's own files under `~/.claude/skills`,
   `~/.claude/agents` or `~/Library/LaunchAgents`.
 - Subprocesses use argv lists (no shell string); ticket keys are sanitized.
 - Runs are `claude --restricted --permission-mode dontAsk` with an explicit
   allow-list, so an autonomous run can't post to Slack or write prod.
+- The connectors (`ai-fact connector github|mysql|postgres|temporal`) run a command only when
+  their check shows it is a read, and refuse anything they are unsure of. MySQL and Postgres
+  take one read statement, and the session is set read-only before it runs, a backstop for a
+  table write the check missed. gh, git and temporal take only listed read commands. git also
+  refuses the options (from its help) that run a helper program, write a file or print one
+  from outside the repo, and gh and temporal refuse what would send their token or API key to
+  another server. A repo's own git filter driver can still run, so read only repos you trust.
 
 ## How a workflow actually runs
 
 `ai-fact run <workflow> <ticket>` → the orchestrator, which runs **each step as its own
-`claude -p` session** (that step's agent, persona + tools), hands the result down to
-the next, loops the review→fix range up to the cap, and **stops at a human step or a
+`claude -p` session** (that step's agent, persona + tools), hands the task's board down
+to the next, loops the review→fix range up to the cap, and **stops at a human step or a
 gate** (any step reply starting `NEEDS YOU:`). Playbooks stay single-session in
 the runner.
 
@@ -127,11 +144,33 @@ change in Main Hall → Playbooks, and approving only adds lines. The meeting is
 in the agents' sessions: only rules you approve reach them, on every later run of that
 workflow.
 
+## A task's board
+
+Each task (one workflow on one ticket) has a **board** its agents and you share,
+`logs/<slug>__<KEY>.board.jsonl`. The orchestrator posts each step's reply; an agent can
+post a finding or a must-fix list with `ai-fact board post <slug> <KEY> <step> "<text>"`,
+only to its own task and as its own step; you post through `POST /api/board`, say "merged
+as #12" after a human step. `-` as the key means no ticket: a key with no letter or digit
+is read that way by the board command, the orchestrator and the server. Every step's prompt
+carries the newest posts that fit in 60,000 bytes, since `claude` gets the prompt as one
+argument and Linux caps one argument at 128 KiB. A post holds up to 4,000 characters, and a
+step's reply keeps its end, so the next agent always sees the summary a reply ends with. A
+NUL, or text that is not valid UTF-8, is kept as U+FFFD, so no post can break a later prompt
+or the page. If the board cannot be read or written, the next step still gets the replies
+of the steps before it.
+
+The task's **numbers** are measured by code, never guessed by an agent: total time, time
+to PR (the first PR link on the board), time waiting on you, review rounds, and time per
+step. `GET /api/board` gives the times so far. When the task finishes they are saved in
+`index.db`, and the team meeting reads them next to the factory's typical numbers (the
+median of its last 20 finished tasks). The meeting also saves up to 5 **facts** worth
+keeping (a table's size, a slow query) into the system index without waiting for approval,
+and posts its outcome on the board.
+
 ## Not built yet
 
-- **Resume past a human step.** The orchestrator stops at a `[human]` step and marks
-  the task needs-you; continuing from there (after you merge/approve) is manual —
-  re-running restarts from the top.
+- **The board in the page.** `GET` and `POST /api/board` are there, but the task pop-up
+  does not show the board yet.
 - **Live Jira → task sync.** Tasks sync from `runs.jsonl` + `progress.jsonl`;
   it doesn't poll Jira itself.
 - **Linux scheduling.** Scheduling writes a macOS launchd plist. On Linux, use

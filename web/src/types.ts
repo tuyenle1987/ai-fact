@@ -217,4 +217,5 @@ export interface ReasonReply {
   answer?: string;
   error?: string;
   used?: number;
+  mode?: "session" | "memory"; // what answered: a copy of the agent's Claude Code session, or its memory
 }
