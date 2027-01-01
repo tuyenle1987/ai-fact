@@ -80,6 +80,8 @@ READ_ONLY_SESSION = (
     "--init-command=SET SESSION TRANSACTION READ ONLY"  # the server refuses a table write the gate missed
 )
 UTF8 = "--default-character-set=utf8mb4"  # over a cnf's gbk or big5: the client cuts statements where the gate does
+NO_NAMED = "--skip-named-commands"  # over a cnf's named-commands: `source` on any line runs a file of SQL
+PINS = [UTF8, NO_NAMED, READ_ONLY_SESSION, "--batch"]
 
 
 def test_mysql_runs_one_read_with_the_cnf_login(
@@ -91,10 +93,20 @@ def test_mysql_runs_one_read_with_the_cnf_login(
     monkeypatch.setenv("MYSQL_CNF", str(tmp_path / "my.cnf"))
     assert exit_code(mysql.main, ["SELECT 2"]) == 0
     assert client == [
-        ["mysql", UTF8, READ_ONLY_SESSION, "--batch", "-e", "SELECT 1"],
-        ["mysql", f"--defaults-extra-file={tmp_path / 'my.cnf'}", UTF8, READ_ONLY_SESSION, "--batch", "-e", "SELECT 2"],
+        ["mysql", *PINS, "-e", "SELECT 1"],
+        ["mysql", f"--defaults-extra-file={tmp_path / 'my.cnf'}", *PINS, "-e", "SELECT 2"],
     ]  # the defaults file stays first: mysql reads it nowhere else
     assert capsys.readouterr().out == "rows\nrows\n"
+
+
+@pytest.mark.parametrize("line", ["source /tmp/x.sql", "system touch /tmp/x", "tee /tmp/x"])
+def test_mysql_a_named_command_on_a_later_line_reaches_the_client_only_as_text(
+    client: list[list[str]], monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """The gate passes it (no write word, no ;), so the client is told to read a later line as SQL, not a command."""
+    monkeypatch.setenv("MYSQL_CNF", "/nonexistent.cnf")
+    assert exit_code(mysql.main, [f"SELECT 1,\n{line}"]) == 0
+    assert client == [["mysql", *PINS, "-e", f"SELECT 1,\n{line}"]]
 
 
 def test_postgres_adds_the_dsn_when_set(client: list[list[str]], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -455,6 +467,4 @@ def test_mysql_reads_its_login_from_my_cnf_by_default(
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".my.cnf").write_text("[client]\n")
     assert exit_code(mysql.main, ["SELECT", "1"]) == 0
-    assert client == [
-        ["mysql", f"--defaults-extra-file={tmp_path / '.my.cnf'}", UTF8, READ_ONLY_SESSION, "--batch", "-e", "SELECT 1"]
-    ]
+    assert client == [["mysql", f"--defaults-extra-file={tmp_path / '.my.cnf'}", *PINS, "-e", "SELECT 1"]]

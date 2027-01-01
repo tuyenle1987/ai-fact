@@ -92,6 +92,91 @@ absolute path of the installed one, since launchd's PATH may not hold it, and pu
 environment will not have it. A plist from a pre-release version (`~/ai-fact/run.sh <slug>`) is
 pinned the same way.
 
+## The connectors
+
+`ai-fact connector <name> ...` runs one read through the tool it wraps, after a gate that
+refuses anything else. A gate judges the arguments it is handed. What a read it passes can
+reach is up to the tool's own login, so give each login read access only.
+
+- **git**: only the read verbs (`log`, `show`, `diff`, `status`, `ls-files`, `rev-parse`,
+  `blame`, `shortlog`, `describe`, `cat-file`, `grep`), and none of their options that write
+  a file, run a command or print a file from outside the repo. Among those are `--help`
+  (right after the verb it is `git help`, which starts the man viewer the repo's config
+  names), `--alternate-refs` (it runs `core.alternateRefsCommand`), and the options that open
+  a submodule's repo: `--recurse-submodules`, and `--submodule` other than `=short`. Before
+  the verb it takes only `-C <dir>`, since `-c key=value` there can name a command. A repo's
+  own config can also name a command for a read to run. Options on git's command line beat
+  every config file: they turn off each such command a switch can reach (fsmonitor, hooks, a
+  pager, signature checks, an external diff, textconv), and keep git from running git inside
+  a submodule, or searching one, whose own config the gate never reads. git also runs with
+  `--no-optional-locks` (`status` writes no index), no embedded bare repo, and no lazy fetch
+  of a missing object, which would run the fetch the repo's own config sets up (a
+  `remote.<name>.uploadpack` command, say). Then the gate checks the repo, and each refusal is
+  in its own words, never git's, since an error of git's can quote a line of the file it read:
+  1. Before any git runs, it finds the git dir as git does (the nearest `.git`, or git dir,
+     at or above the dir the read runs in) and walks it, a linked worktree's common dir, and
+     each object dir the alternates name, as far as they chain. It refuses a symlink there, or
+     a dir it cannot list: git prints lines of files in a git dir (packed-refs, grafts,
+     shallow, alternates, a multi-pack-index chain, the bisect and rebase state) in its
+     errors and `status`, so a symlink would print a file from outside. Loose objects,
+     `hooks`, `lfs` and `modules` are skipped, and may be symlinks.
+  2. It asks git which git dir it found, and refuses the repo when git found another one (as
+     a `GIT_DIR` in the environment makes it), or when a path git prints there holds a line
+     break: git prints one path a line, so the gate would check a cut-off worktree path while
+     the read uses the real one.
+  3. It lists the repo's own config (`git config --list --show-scope`: local and worktree
+     scope, with the files they include) and refuses the repo if it sets a filter or merge
+     driver, a hook command (`git diff` writes the index, which runs `post-index-change`),
+     `core.alternateRefsCommand`, a log format that checks signatures (`%G`),
+     `core.attributesFile` (git prints an attribute name there it cannot parse), `mailmap.file`
+     (`log` prints the name on a line there whose email a commit uses), or a `core.worktree`
+     other than its own checkout (as a submodule's git dir sets).
+  4. It refuses a worktree whose `.gitmodules` is a symlink, whatever the read: when a commit
+     changes a submodule, `log -p` and `show` read that file through the link.
+  5. For a read of the worktree (`diff`, `status`, `ls-files`, `grep`, `blame`), it lists the
+     index and refuses an entry that is absolute or has an empty, `.` or `..` part (git opens
+     it as written), an entry under a dir that is a symlink, and a checked-out submodule whose
+     git dir fails step 1 (git reads its refs to compare its HEAD with the gitlink). It also
+     refuses a `blame` path in a dir outside the worktree, since blame can read a path the
+     index no longer holds.
+
+  The read then runs as each look did: its input is `/dev/null`, and it holds no file of the
+  caller's but its stdout and stderr, so a config that includes `/dev/stdin` or `/dev/fd/<n>`
+  reads the same for both, and input piped into the connector never reaches git. An include
+  of that stdout or stderr makes the looks, whose own are pipes, fail (or on Linux wait until
+  killed), and the read never starts.
+
+  The global and system config are the user's, so a git-lfs filter set up there still runs,
+  while a filter or merge driver set up in one repo's own config makes that repo unreadable
+  here. A git too old for `--show-scope` refuses every read. Not checked: a hard link in a git
+  dir or the worktree, which git reads as the file it links; a FIFO in a git dir, which git
+  waits on; and the other `GIT_*` variables in the environment the connector runs in.
+  The gate is not airtight: a repo built to beat it can still make a read run a command or
+  print a file from outside it, so read only repos you trust.
+- **gh**: only the listed reads (`pr` list, view, diff, checks and status; `issue`, `release`
+  and `run` list and view; `repo view`; `search`), no `--jq` filter that reads the environment
+  (it holds the token), and, outside `search` (where `--repo` only filters the results), no
+  repo or URL on a host other than github.com or `$GH_HOST`, where gh would send the token.
+- **mysql**, **postgres**: one statement that starts with a read (`SELECT`, `SHOW`,
+  `DESCRIBE`, `EXPLAIN`, `WITH`; also `DESC` for mysql, `TABLE` and `VALUES` for postgres)
+  and holds no write word once strings, quoted names and comments are blanked the way the
+  server reads them. mysql refuses a backslash anywhere, its executable comments (`/*!`,
+  `/*M!`) and its hints (`/*+`); postgres follows the server's lexer (nested comments,
+  `E'...'`, dollar quotes) and refuses a backslash in a `'...'` string. The session is
+  read-only (`--init-command=SET SESSION TRANSACTION READ ONLY` for mysql, with the client
+  pinned to `utf8mb4`; `SET default_transaction_read_only = on` before the query in psql), so
+  the server refuses a table write the gate missed, and the mysql client runs no named
+  command such as `source` on a later line (`--skip-named-commands`, over any option file).
+  The login comes from the client's own files or environment, never this app. Neither gate
+  can stop a function call: `LOAD_FILE()`, a UDF, `dblink_exec()`, `pg_terminate_backend()`
+  or `lo_export()` passes, and only the login's grants decide what it may do. So use a user
+  that reads only what the agents need, with no FILE privilege, no superuser and no extension
+  that reaches another database.
+- **temporal**: only whole command paths that read (`workflow`, `schedule`, `task-queue`,
+  `batch`, `operator cluster` and `env list` reads), and no option that sends the configured
+  API key or the payloads to another server, turns TLS off, or reads another config or a
+  local file.
+
 ## How a run flows
 
 1. Install (from the page) writes the skill or agent files, the plist, and `runs/<slug>.json`.
@@ -203,33 +288,6 @@ own session (`runs/advisor-session.json`, saved only after a turn that answered)
 of the setup (counts and names; never a target, note, setting value, login or path) before the
 question. A blank question or one over 4,000 characters is a 400 that writes nothing; a second
 turn while one runs is a 409.
-
-## The connectors
-
-`ai-fact connector <name> ...` runs its tool only when its check shows the command is a read,
-and refuses anything it cannot be sure of.
-
-- **mysql** and **postgres** take one statement that starts with a read (`SELECT`, `SHOW`,
-  `DESCRIBE`, `EXPLAIN`, `WITH`; also `DESC` for mysql, `TABLE` and `VALUES` for postgres) and
-  holds no write word once strings, quoted names and comments are blanked the way the server
-  reads them. mysql refuses a backslash anywhere, its executable comments (`/*!`, `/*M!`) and
-  its hints (`/*+`); postgres follows the server's lexer (nested comments, `E'...'`, dollar
-  quotes) and refuses a backslash in a `'...'` string. Each then sets the session read-only
-  before the query (`--init-command=SET SESSION TRANSACTION READ ONLY`, with the client pinned
-  to `utf8mb4`; `psql -c "SET default_transaction_read_only = on"`), a backstop for a table
-  write the check missed. The login comes from the client's own files or environment, never
-  this app.
-- **github** runs `gh` only for listed reads (`pr` list, view, diff, checks and status; `issue`,
-  `release` and `run` list and view; `repo view`; `search`), with no `--jq` that reads the
-  environment and, outside search (where `--repo` only filters the results), no repo or URL on a
-  host other than github.com or `$GH_HOST`: gh would send that host its token. It runs `git` only
-  for a read verb after any `-C <dir>`, without the options that write a file, run a pager, a diff
-  or filter program or gpg, or print a file from outside the repo; git runs with `--no-pager`,
-  `--no-optional-locks`, the repo's fsmonitor and hooks off, no embedded bare repo and no lazy
-  fetch. A repo's own filter driver has no switch, so read only repos you trust.
-- **temporal** runs only whole command paths that read (workflow, schedule, task-queue, batch,
-  `operator cluster` and `env list` reads), without the options that send the API key or the
-  payloads to another server, turn TLS off, or read another config or a local file.
 
 ## The page
 

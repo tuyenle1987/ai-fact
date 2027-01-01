@@ -21,10 +21,12 @@ def origin_ok(scope: Scope) -> bool:
 
 
 def host_ok(scope: Scope) -> bool:
-    """This server's own name, on the port it answers on: localhost:<port> or 127.0.0.1:<port>."""
+    """This server's own name, on the port it answers on: localhost:<port> or 127.0.0.1:<port>. Exactly one Host,
+    so the answer never depends on which of two the server's parser passed on."""
     server = scope.get("server")
     port = server[1] if server else None
-    return Headers(scope=scope).get("host") in (f"localhost:{port}", f"127.0.0.1:{port}")
+    hosts = Headers(scope=scope).getlist("host")
+    return len(hosts) == 1 and hosts[0] in (f"localhost:{port}", f"127.0.0.1:{port}")
 
 
 def cross_site(scope: Scope) -> bool:

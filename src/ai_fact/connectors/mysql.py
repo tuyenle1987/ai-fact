@@ -2,7 +2,9 @@
 
 Runs ONE read query via the `mysql` client and prints the result. Refuses anything
 that isn't a read. The DB login comes from ~/.my.cnf (or $MYSQL_CNF) — never from
-this app, so no password is typed or stored here. Use a READ-ONLY database user.
+this app, so no password is typed or stored here. Use a READ-ONLY database user: the
+gate reads SQL text, and a function call (LOAD_FILE(), a UDF) passes it, so only the
+user's grants decide what it may do.
 
   ai-fact connector mysql "SELECT id, status FROM orders ORDER BY id DESC LIMIT 20"
 
@@ -83,9 +85,12 @@ def main(argv: list[str] | None = None) -> None:
     argv = ["mysql"]
     if Path(cnf).exists():
         argv.append(f"--defaults-extra-file={cnf}")  # mysql reads it only as the first argument
-    # utf8mb4 over any in the cnf: the client cuts statements by its character set, and under GBK or BIG5 it cuts
-    # them where the gate does not. The init command makes the server refuse a table write the gate missed.
-    argv += ["--default-character-set=utf8mb4", f"--init-command={READ_ONLY}", "--batch", "-e", sql]
+    # Over any option file: utf8mb4, as the client cuts statements by its character set, and under GBK or BIG5 cuts
+    # them where the gate does not; and no named commands, with which a later line starting `source` runs a file of
+    # SQL the gate never read, or `tee` writes one. The init command makes the server refuse a table write the gate
+    # missed.
+    argv += ["--default-character-set=utf8mb4", "--skip-named-commands", f"--init-command={READ_ONLY}", "--batch"]
+    argv += ["-e", sql]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     except FileNotFoundError:

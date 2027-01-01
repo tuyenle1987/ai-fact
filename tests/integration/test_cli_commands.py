@@ -48,14 +48,6 @@ REFUSED_GH = (
             "gh pr list --json title -R o/r\n",
             "",
         ),
-        (
-            ["connector", "github", "git", "-C", "/r", "log", "--oneline"],
-            0,
-            "git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null"
-            " -c safe.bareRepository=explicit -c grep.fallbackToNoIndex=false -c gpg.program=gpg"
-            " -c gpg.ssh.program=ssh-keygen -c gpg.x509.program=gpgsm -C /r log --no-textconv --oneline\n",
-            "",
-        ),
         (["connector", "github", "git", "push"], 1, "", REFUSED_GH),
         (["connector", "mysql"], 1, "", 'usage: ai-fact connector mysql "SELECT ..."\n'),
         (
@@ -87,12 +79,34 @@ def test_old_commands_keep_their_output_and_exit_codes(args: list[str], rc: int,
 
 
 @pytest.mark.usefixtures("tools")
+def test_a_git_read_reaches_git_with_the_switches_that_turn_off_the_repos_commands(sandbox: Sandbox) -> None:
+    repo = sandbox.home / "r"  # a git dir as the gate's own checks see one, before any git runs
+    for d in ("objects", "refs"):
+        (repo / ".git" / d).mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    found = f"{repo.resolve()}/.git\n.git\n{repo.resolve()}\n"  # what rev-parse prints there
+    script(
+        sandbox.bin / "git",
+        f'case "$*" in *" rev-parse --absolute-git-dir "*) printf "{found}";; *) echo "git $*";; esac',
+    )
+    r = ai_fact("connector", "github", "git", "-C", str(repo), "log", "--oneline")
+    assert (r.returncode, r.stderr) == (0, "")
+    assert r.stdout == (
+        "git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null"
+        " -c safe.bareRepository=explicit -c grep.fallbackToNoIndex=false -c gpg.program=gpg"
+        " -c gpg.ssh.program=ssh-keygen -c gpg.x509.program=gpgsm -c log.showSignature=false"
+        " -c diff.submodule=short -c status.submoduleSummary=false -c submodule.recurse=false"
+        f" -C {repo} log --no-textconv --oneline\n"
+    )
+
+
+@pytest.mark.usefixtures("tools")
 def test_mysql_reads_its_login_from_the_cnf_file(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     cnf = sandbox.home / "my.cnf"
     cnf.write_text("[client]\n")
     monkeypatch.setenv("MYSQL_CNF", str(cnf))
     r = ai_fact("connector", "mysql", "SELECT 1")
-    pins = "--default-character-set=utf8mb4 --init-command=SET SESSION TRANSACTION READ ONLY"
+    pins = "--default-character-set=utf8mb4 --skip-named-commands --init-command=SET SESSION TRANSACTION READ ONLY"
     assert (r.returncode, r.stdout) == (0, f"mysql --defaults-extra-file={cnf} {pins} --batch -e SELECT 1\n")
 
 

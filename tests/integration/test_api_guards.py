@@ -281,6 +281,42 @@ def test_a_request_with_no_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     assert (sent[0]["status"], json.loads(body)) == HOST_REFUSED
 
 
+@pytest.mark.parametrize(
+    "hosts",
+    [[b"localhost:8787", b"evil.example:8787"], [b"evil.example:8787", b"localhost:8787"], [b"localhost:8787"] * 2],
+)
+def test_a_request_with_two_hosts_is_refused_whichever_comes_first(
+    monkeypatch: pytest.MonkeyPatch, hosts: list[bytes]
+) -> None:
+    """A browser sends one Host. Which of two the check read would depend on the server's parser (h11 refuses it)."""
+    monkeypatch.setattr(state, "load", raises(AssertionError("a refused request read the saved state")))
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/state",
+        "raw_path": b"/api/state",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", h) for h in hosts],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8787),
+    }
+    asyncio.run(server.create_app()(scope, receive, send))
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    assert (sent[0]["status"], json.loads(body)) == HOST_REFUSED
+
+
 def stdlib_reply(method: str) -> tuple[int, dict[str, str], bytes]:
     """What the old server, a BaseHTTPRequestHandler with only do_GET and do_POST, sent for this method."""
 

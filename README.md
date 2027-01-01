@@ -180,12 +180,17 @@ embedder is on). This is how an agent reuses what the playbooks have indexed.
 - Runs are `claude --restricted --permission-mode dontAsk` with an explicit
   allow-list, so an autonomous run can't post to Slack or write prod.
 - The connectors (`ai-fact connector github|mysql|postgres|temporal`) run a command only when
-  their check shows it is a read, and refuse anything they are unsure of. MySQL and Postgres
-  take one read statement, and the session is set read-only before it runs, a backstop for a
-  table write the check missed. gh, git and temporal take only listed read commands. git also
-  refuses the options (from its help) that run a helper program, write a file or print one
-  from outside the repo, and gh and temporal refuse what would send their token or API key to
-  another server. A repo's own git filter driver can still run, so read only repos you trust.
+  their check shows it is a read, and refuse anything they are unsure of. MySQL and Postgres take
+  one read statement, and the session is set read-only before it runs, a backstop for a table
+  write the check missed. gh, git and temporal take only listed read commands. git also refuses
+  the options (from its help) that run a helper program, write a file or print one from outside
+  the repo, and gh and temporal refuse what would send their token or API key to another server.
+  git runs with a repo's own commands turned off, or refuses a repo whose config names a command
+  or whose files could point a read outside it (see
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-connectors)). That check is not airtight: a repo
+  built to beat it can still make a read run a command or print a file from outside it, so point
+  git only at repos you trust. A database connector cannot stop a function call such as
+  `LOAD_FILE()`: give it a login that can only read.
 
 ## How a workflow actually runs
 

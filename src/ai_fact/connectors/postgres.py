@@ -2,7 +2,9 @@
 
 Runs ONE read query via `psql` and prints the result. Refuses anything that isn't a
 read. Connection comes from ~/.pgpass or the PGHOST/PGUSER/PGDATABASE env vars (or a
-$PG_DSN connection string) — never from this app. Use a READ-ONLY role.
+$PG_DSN connection string) — never from this app. Use a READ-ONLY role: the gate reads
+SQL text, and a function call (dblink_exec(), pg_terminate_backend(), lo_export())
+passes it, so only the role's grants decide what it may do.
 
   ai-fact connector postgres "SELECT id, status FROM schedules ORDER BY id DESC LIMIT 20"
 
