@@ -291,7 +291,11 @@ user env $session "$py" -I "$copy/tests/linux/browser.py" page "$work/screen/Xvf
 
 echo "    e. install.sh as ubuntu a third time, in the same session, while the server runs"
 before=$(servers)
-out=$(timeout 1800 su - ubuntu -c "export $session; cd ~/ai-fact && ./install.sh" 2>&1 </dev/null) && rc=0 || rc=$?
+# into a file, as in step c: a firefox the re-run's xdg-open starts, which may never exit, outlives the timeout (su -c
+# gives its shell a session of its own and kills only that shell), and $(...) would wait for it to close its pipe
+timeout 1800 su - ubuntu -c "export $session; cd ~/ai-fact && ./install.sh" >"$work/rerun.log" 2>&1 </dev/null &&
+  rc=0 || rc=$?
+out=$(cat "$work/rerun.log")
 after=$(servers)
 if [ "$rc" = 0 ] && [[ $out == *$'\n    ai-fact is already running at http://localhost:8787: '* ]] &&
   [ -n "$before" ] && [ "$after" = "$before" ] && [ "$(wc -l <<<"$after")" = 1 ] && pinged; then
