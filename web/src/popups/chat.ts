@@ -4,7 +4,7 @@
 import { getJSON, post, query } from "../api";
 import { byId, esc, maybeId, toast } from "../helpers";
 import { app, state } from "../state";
-import type { AdvisorInstall, AdvisorReply, AdvisorStatus, ReasonReply, Recall } from "../types";
+import type { AdvisorInstall, AdvisorReply, AdvisorStatus, AgentChat, ReasonReply, Recall } from "../types";
 
 export const ADVISOR = "advisor"; // who the box is open to for the advisor; any other who is an agent's name
 export const SEEN_KEY = "ai-fact-advisor"; // "all-set" once the advisor reached All set in this browser
@@ -86,7 +86,8 @@ export function closeChat(): void {
   if (c) c.style.display = "none";
 }
 
-/** Opens the box to who, the advisor or an agent's name. Each open starts that conversation afresh. */
+/** Opens the box to who, the advisor or an agent's name, drawn afresh from the server on each open: an agent's latest
+ * work at the top and its chat so far below it, where what is asked now goes; the advisor's steps, then its chat. */
 export function openChat(who: string): void {
   const c = chatBox(),
     me = ++run,
@@ -102,14 +103,8 @@ export function openChat(who: string): void {
   c.style.display = "flex";
   const live = (): boolean => me === run && chatOpen();
   if (who !== ADVISOR) {
-    composer(live, `Ask ${who} about its work`, (q) =>
-      post<ReasonReply>("/api/reason", { agent: who, q }).then((r) => ({
-        who: r.answer ? who : "error",
-        text: r.answer || r.error || "(no answer)",
-        hint: from(r),
-      })),
-    );
     void latest(who, live);
+    void agentChat(who, live);
     return;
   }
   composer(live, "You can ask once the setup is done", null);
@@ -147,6 +142,21 @@ async function latest(who: string, live: () => boolean): Promise<void> {
     html = `<div class="empty" style="padding:4px">${NO_SERVER}</div>`;
   }
   if (live()) top.innerHTML = html;
+}
+
+/** The agent's chat so far, oldest first, then its question field, off until then so a new message goes below it. */
+async function agentChat(who: string, live: () => boolean): Promise<void> {
+  composer(live, `Ask ${who} about its work`, null);
+  const saved = await getJSON<AgentChat>("/api/chat?" + query({ agent: who })).catch(() => null); // no server: latest() says so
+  if (!live()) return;
+  saved?.history.forEach((m) => message(m.who, m.text));
+  composer(live, `Ask ${who} about its work`, (q) =>
+    post<ReasonReply>("/api/reason", { agent: who, q }).then((r) => ({
+      who: r.answer ? who : "error",
+      text: r.answer || r.error || "(no answer)",
+      hint: from(r),
+    })),
+  );
 }
 
 function say(text: string): void {

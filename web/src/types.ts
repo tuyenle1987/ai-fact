@@ -224,10 +224,16 @@ export interface ReasonReply {
   mode?: "session" | "memory"; // what answered: a copy of the agent's Claude Code session, or its memory
 }
 
-export interface AdvisorLine {
-  who: string; // "you" or "advisor"
+/** One message of a chat in the chat box, the advisor's or an agent's. */
+export interface ChatLine {
+  who: string; // "you", or who answered: "advisor", or the agent's name
   text: string;
   at: string;
+}
+
+export interface AgentChat {
+  agent: string;
+  history: ChatLine[]; // its chat's last 50 messages, oldest first
 }
 
 export interface AdvisorStatus {
@@ -237,7 +243,7 @@ export interface AdvisorStatus {
   loggedIn: boolean;
   installing: boolean;
   signingIn: boolean;
-  history: AdvisorLine[];
+  history: ChatLine[];
 }
 
 export interface AdvisorInstall {

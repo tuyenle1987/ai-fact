@@ -65,10 +65,10 @@ to build the page, and the **Claude Code CLI** (`claude`) for actually running
 playbooks/workflows.
 
 Your data lives in `~/.ai-fact` (or `$AI_FACT_HOME`): `config.json`, `runs/`, `logs/`
-(run logs, reports, and each task's board, `<slug>__<KEY>.board.jsonl`), `playbooks/`,
-`index.db`, `runs.jsonl`. The code folder holds only code, so it can live
-anywhere. Install from the UI writes the absolute path of the installed `ai-fact`
-command into the launchd job, and your `AI_FACT_HOME` when the server runs with one.
+(run logs, reports, each task's board, `<slug>__<KEY>.board.jsonl`, and each agent's chat,
+`chats/<agent>.jsonl`), `playbooks/`, `index.db`, `runs.jsonl`. The code folder holds only
+code, so it can live anywhere. Install from the UI writes the absolute path of the installed
+`ai-fact` command into the launchd job, and your `AI_FACT_HOME` when the server runs with one.
 
 Developing: `make setup` (`uv sync` and `npm ci`), then `uv run ai-fact ...`. For the page,
 run `npm run dev` in `web/` (it rebuilds on every save) next to `uv run ai-fact serve`.
@@ -160,6 +160,10 @@ a copy of its Claude Code session, as it stands when you ask, answers with no to
 copy is never saved, and a step the agent is running is not interrupted or waited for. An
 agent with no session yet, or whose copy fails or times out, answers from its memory
 instead; the chat says which one answered.
+
+Each agent keeps its own chat, in `logs/chats/<agent>.jsonl` in the data dir, and shows it again
+when you click it. Each question goes with up to its last 10 messages, so a follow-up like "and the
+second one?" is understood.
 
 Recall is **recency + keyword** out of the box (zero deps). For semantic ("what did we
 learn about X") recall, turn on a local embedder once:

@@ -34,8 +34,10 @@ beforeEach(() => {
 
 /** Click dev, ask it a question in the chat box, and return the reply's message once it is in. */
 async function ask(reply: object): Promise<HTMLElement> {
-  const noMemory = { mode: "recency/keyword", agent: "dev", results: [] };
-  const fetch = vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(url === "/api/reason" ? reply : noMemory))));
+  const noMemory = { mode: "recency/keyword", agent: "dev", results: [] },
+    noChat = { agent: "dev", history: [] };
+  const answer = (url: string) => (url === "/api/reason" ? reply : url.startsWith("/api/chat?") ? noChat : noMemory);
+  const fetch = vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answer(url)))));
   vi.stubGlobal("fetch", fetch);
   paintFactory();
   scene.pick?.("a1");

@@ -196,19 +196,19 @@ SIDE_QUESTION = (
     "may still be working: a command that shows no result yet is still running there, not lost. Answer briefly "
     "from what you already know, including any task you are in the middle of. Do not continue the task. "
     "No tools are available here.\n\n"
-    "Question: {q}"
+    "{chat}Question: {q}"
 )
 
 
-def side_question(agent: str, q: str) -> str | None:
-    """A question from the page to a copy of the agent's session, like Claude Code's /btw. No agent_free: a step
-    running in that session goes on, and nothing waits for it. None when the agent has no session yet, or the copy
-    fails, says nothing or times out."""
+def side_question(agent: str, q: str, chat: str = "") -> str | None:
+    """A question from the page to a copy of the agent's session, like Claude Code's /btw, after chat (the page's
+    chat with it so far, or ""). No agent_free: a step running in that session goes on, and nothing waits for it.
+    None when the agent has no session yet, or the copy fails, says nothing or times out."""
     sid = _sessions().get(agent)
     if not sid:
         return None
     try:
-        rc, out = claude.side_question(SIDE_QUESTION.format(q=q), session_id=sid)
+        rc, out = claude.side_question(SIDE_QUESTION.format(chat=chat, q=q), session_id=sid)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
     return out if rc == 0 and out else None

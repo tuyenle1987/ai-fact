@@ -107,6 +107,12 @@ def advisor_log() -> Path:
     return logs_dir() / "advisor.jsonl"
 
 
+def chat_log(slug: str) -> Path:
+    """An agent's chat in the page's chat box, as advisor_log keeps the advisor's. Its own folder: an agent may be
+    named advisor."""
+    return logs_dir() / "chats" / f"{slug}.jsonl"
+
+
 def report_file(slug: str, stamp: str) -> Path:
     """One run's report: logs/<slug>-<stamp>.md."""
     return logs_dir() / f"{slug}-{stamp}.md"

@@ -1,16 +1,29 @@
-"""Agent memory and the system index, as the page asks for them: recall, a reasoned answer, the knowledge tree, search.
+"""Agent memory and the system index, as the page asks for them: recall, a reasoned answer and the agent's chat it
+goes into, the knowledge tree, search.
 
 Numbers arrive as the query string's text and are converted here, as the old handler did: a bad one raises.
 """
 
 import contextlib
 import subprocess
+import threading
+from pathlib import Path
 from typing import Any
 
 from ai_fact import claude, memory, orchestrator, paths
+from ai_fact.services import chats
 from ai_fact.services.names import clean_slug
 
 SYSTEM = "__system__"  # the system-wide index's scope in the memory table
+HISTORY = 50  # messages of an agent's chat GET /api/chat returns
+RECENT = 10  # messages of its chat that go with its next question
+RECENT_MAX = 8000  # characters those may take
+ANSWERING: set[str] = set()  # the chat files (slugs) with a question being answered: one at a time, as the advisor's
+GUARD = threading.Lock()  # held to read or change ANSWERING
+
+
+class Busy(Exception):
+    """The agent is still answering a question: the route answers 409."""
 
 
 def ask(agent: str, query: str = "", k: str = "6", since: str | None = None) -> dict[str, Any]:
@@ -24,15 +37,37 @@ def ask(agent: str, query: str = "", k: str = "6", since: str | None = None) -> 
     return res
 
 
+def chat(agent: str) -> dict[str, Any]:
+    """An agent's chat in the chat box: its last HISTORY messages, oldest first. A blank agent has none."""
+    agent = agent.strip()
+    return {"agent": agent, "history": chats.read(paths.chat_log(clean_slug(agent)), HISTORY) if agent else []}
+
+
 def reason(agent: str | None, q: str | None) -> dict[str, Any]:
     """Let an agent actually REASON about a question: a copy of its own session answers when it has one (mode
-    "session"), else its persona + recalled memory go into `claude -p` (mode "memory"). A prose answer either way."""
+    "session"), else its persona + recalled memory go into `claude -p` (mode "memory"). Either way the question goes
+    with its chat so far, and a real answer is added to that chat. Busy while the agent answers another question."""
     agent = (agent or "").strip()
     q = (q or "").strip()
     if not agent or not q:
         return {"error": "agent and question required"}
-    side = orchestrator.side_question(agent, q)
+    slug = clean_slug(agent)  # names that clean alike share one chat file, so they wait for each other too
+    with GUARD:
+        if slug in ANSWERING:
+            raise Busy(f"{agent} is still answering the last question")
+        ANSWERING.add(slug)
+    try:
+        return _answer(agent, q, paths.chat_log(slug))
+    finally:
+        with GUARD:
+            ANSWERING.discard(slug)
+
+
+def _answer(agent: str, q: str, log: Path) -> dict[str, Any]:
+    so_far = _recent(log)
+    side = orchestrator.side_question(agent, q, so_far)
     if side is not None:
+        chats.append(log, [("you", q), (agent, side)])
         with contextlib.suppress(Exception):
             memory.remember(agent, f"Q: {q} — A(reasoned): {side[:300]}", {}, kind="qa")
         return {"agent": agent, "answer": side, "used": 0, "mode": "session"}
@@ -44,19 +79,33 @@ def reason(agent: str | None, q: str | None) -> dict[str, Any]:
         persona = af.read_text()
     prompt = (
         f"{persona}\n\nThis is your memory of what you have done and been asked:\n{mem_txt}\n\n"
-        f"Question: {q}\nAnswer in a few sentences, only from your memory. "
+        f"{so_far}Question: {q}\nAnswer in a few sentences, only from your memory. "
         f"If your memory doesn't cover it, say so plainly."
     )
+    real = False  # only a reply on exit 0 goes into the chat: what claude printed on a failure is shown, not kept
     try:
         r = claude.reason(prompt)
         ans = (r.stdout or r.stderr or "").strip() or "(no answer)"
+        real = r.returncode == 0 and bool(r.stdout.strip())
     except FileNotFoundError:
         ans = "claude CLI not found — install Claude Code to let the agent reason."
     except subprocess.TimeoutExpired:
         ans = "(the agent took too long)"
+    if real:
+        chats.append(log, [("you", q), (agent, ans)])
     with contextlib.suppress(Exception):
         memory.remember(agent, f"Q: {q} — A(reasoned): {ans[:300]}", {}, kind="qa")
     return {"agent": agent, "answer": ans, "used": len(rec.get("results", [])), "mode": "memory"}
+
+
+def _recent(log: Path) -> str:
+    """The chat so far, to go before the next question: its last RECENT messages, the oldest dropped while they are
+    over RECENT_MAX characters (the newest alone keeps its start). "" with no chat, so the prompt is as it was."""
+    lines = [f"{'Person' if m['who'] == 'you' else 'You'}: {m['text']}" for m in chats.read(log, RECENT)]
+    while len(lines) > 1 and len("\n".join(lines)) > RECENT_MAX:
+        lines.pop(0)
+    text = "\n".join(lines)[:RECENT_MAX]
+    return f"Your chat with the person so far, oldest first:\n{text}\n\n" if text else ""
 
 
 def knowledge(space: str | None, topic: str | None, query: str = "", k: str = "50") -> dict[str, Any]:

@@ -35,6 +35,14 @@ class Refused(BaseModel):
     error: str
 
 
+class ChatLine(BaseModel):
+    """One message of a chat in the chat box: the advisor's, in logs/advisor.jsonl, or an agent's, in logs/chats/."""
+
+    who: str = Field(description="you, or who answered: advisor, or the agent's name")
+    text: str
+    at: str
+
+
 # ---------- state ----------
 
 
@@ -202,6 +210,11 @@ class ReasonAnswer(BaseModel):
     )
 
 
+class AgentChat(BaseModel):
+    agent: str
+    history: list[ChatLine] = Field(description="its chat's last 50 messages, oldest first")
+
+
 # ---------- this machine ----------
 
 
@@ -228,14 +241,6 @@ class Usage(Record):
 # ---------- the advisor ----------
 
 
-class AdvisorLine(BaseModel):
-    """One message of the advisor chat, as logs/advisor.jsonl keeps it."""
-
-    who: str = Field(description="you or advisor")
-    text: str
-    at: str
-
-
 class AdvisorStatus(BaseModel):
     macos: bool = Field(description="this is macOS, the one system the advisor installs Claude Code on")
     installed: bool = Field(description="`claude --version` ran")
@@ -243,7 +248,7 @@ class AdvisorStatus(BaseModel):
     loggedIn: bool = Field(description="the loggedIn field of `claude auth status --json`, and nothing else of it")
     installing: bool = Field(description="Claude Code's installer is running")
     signingIn: bool = Field(description="`claude auth login` is running")
-    history: list[AdvisorLine] = Field(description="the chat's last 50 messages, oldest first")
+    history: list[ChatLine] = Field(description="the chat's last 50 messages, oldest first")
 
 
 class AdvisorInstall(BaseModel):

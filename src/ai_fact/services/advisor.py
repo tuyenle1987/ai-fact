@@ -3,7 +3,6 @@ sign-in, and a setup chat in one Claude Code session of the advisor's own. Of `c
 read: the rest names the account, so none of it is returned, logged or stored."""
 
 import collections
-import datetime
 import json
 import os
 import platform
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ai_fact import board, claude, paths, playbooks
+from ai_fact.services import chats
 from ai_fact.services import state as saved
 
 # Claude Code's official macOS install (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
@@ -85,20 +85,7 @@ def _logged_in() -> bool:
 
 def history(n: int = HISTORY) -> list[dict[str, str]]:
     """The chat's last n messages, oldest first, cleaned. A torn or garbled line is skipped."""
-    try:
-        data = paths.advisor_log().read_bytes()
-    except OSError:
-        return []
-    out = []
-    for ln in data.splitlines():
-        try:
-            rec = json.loads(ln)
-        except ValueError:
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("who"), str) and isinstance(rec.get("text"), str):
-            at = rec.get("at")
-            out.append({"who": board.clean(rec["who"]), "text": board.clean(rec["text"]), "at": _one_line(at, 40)})
-    return out[-n:]
+    return chats.read(paths.advisor_log(), n)
 
 
 # ---------- installing it ----------
@@ -223,7 +210,7 @@ def _turn(q: str) -> dict[str, Any]:
         return {"error": "the advisor could not answer" + (f": {answer[:300]}" if answer else "")}
     if create:
         _save_session(sid)
-    _log([("you", q), ("advisor", answer)])
+    chats.append(paths.advisor_log(), [("you", q), ("advisor", answer)])
     return {"answer": answer}
 
 
@@ -241,20 +228,6 @@ def _save_session(sid: str) -> None:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps({"id": sid}))
     os.replace(tmp, f)  # a reader sees the old id or the new one, never half
-
-
-def _log(messages: Iterable[tuple[str, str]]) -> None:
-    """One line per message, after a newline when the last line was torn, so no line swallows the next."""
-    at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    lines = "".join(json.dumps({"who": who, "text": text, "at": at}) + "\n" for who, text in messages)
-    f = paths.advisor_log()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "ab+") as fh:
-        if fh.seek(0, os.SEEK_END):
-            fh.seek(-1, os.SEEK_END)
-            if fh.read(1) != b"\n":
-                fh.write(b"\n")
-        fh.write(lines.encode())
 
 
 # ---------- what the advisor is told about this setup ----------

@@ -56,6 +56,7 @@ runs/locks/               one lock per agent: an agent does one step at a time
 logs/<slug>[__<KEY>].log  a run's log; logs/<slug>-<stamp>.md its report
 logs/<slug>[__<KEY>].board.jsonl  a task's board: one post per line, kept like the log
 logs/advisor.jsonl        the advisor's chat: one message per line
+logs/chats/<agent>.jsonl  an agent's chat in the chat box: one message per line
 playbooks/                what discovery found, drafts, proposals, the archive
 index.db                  agent memory, the system index and finished tasks' numbers ($AI_FACT_DB overrides it)
 runs.jsonl                one line per finished watcher or workflow run
@@ -252,7 +253,11 @@ that is never saved (`--resume <id> --fork-session --no-session-persistence`), w
 MCP servers (`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no agent lock, so a step
 running in that session goes on and the question does not wait for it. With no session yet, or when
 the copy fails or times out, the agent answers from its persona and recalled memory instead; the
-reply's `mode` (`session` or `memory`) says which, and the chat shows it.
+reply's `mode` (`session` or `memory`) says which, and the chat shows it. Each agent keeps its chat in
+`logs/chats/<agent>.jsonl`, the name lowercased with only a-z, 0-9 and `-` kept, so `Dev` and `dev`
+share one (`GET /api/chat?agent=` returns its last 50 messages): a real answer goes in with its
+question, each question goes in either mode with the last 10 messages (at most 8000 characters, the
+oldest dropped first), and a second question while the agent still answers is a 409.
 
 ## The server
 

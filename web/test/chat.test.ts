@@ -398,3 +398,148 @@ describe("one chat box for the advisor and every agent", () => {
     expect((document.getElementById("chat-send") as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("each agent keeps its chat", () => {
+  const messages = () =>
+    [...(document.getElementById("chat-msgs")?.children ?? [])].map((m) => [m.querySelector(".pill")?.textContent, m.children[1]?.textContent]);
+  const AT = "2026-12-31T10:00:00+00:00";
+  const MEMORY = { mode: "recency/keyword", results: [{ kind: "output", at: "2026-12-31T09:00:00", text: "opened PR 12" }] };
+  const line = (who: string, text: string) => ({ who, text, at: AT });
+  const chatOf = (agent: string, ...said: [string, string][]) => ({ agent, history: said.map(([who, text]) => line(who, text)) });
+  const SO_FAR: [string, string][] = [
+    ["you", "what did you fix?"],
+    ["dev", "the <b>null</b> check"],
+  ];
+  const DEV_SO_FAR = chatOf("dev", ...SO_FAR);
+  const chatCalls = () => vi.mocked(fetch).mock.calls.map(([url]) => url).filter((u) => typeof u === "string" && u.startsWith("/api/chat"));
+
+  function ask(text: string): void {
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = text;
+    click("chat-send");
+  }
+
+  beforeEach(() => {
+    const agents = [
+      { id: "a1", name: "dev" },
+      { id: "a2", name: "ops" },
+    ];
+    replaceState(norm({ playbooks: [], agents, workflows: [], tasks: [], skills: [], scripts: "", connectors: [] }));
+  });
+
+  it("opening an agent shows its chat so far, oldest first, below its latest work, and a new question goes below it", async () => {
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [DEV_SO_FAR],
+      "/api/reason": [{ answer: "the cart total", mode: "session", used: 0 }],
+    });
+    openChat("dev");
+    await settle();
+    expect(document.getElementById("chat-top")?.textContent).toContain("opened PR 12"); // its latest work, still on top
+    expect(messages()).toEqual(SO_FAR);
+    expect(document.querySelector("#chat-msgs b")).toBeNull(); // as text
+    ask("and the second one?");
+    await settle();
+    expect(messages().slice(2)).toEqual([
+      ["you", "and the second one?"],
+      ["dev", "the cart total"],
+    ]);
+    expect(chatCalls()).toEqual(["/api/chat?agent=dev"]);
+  });
+
+  it("the question field stays off until its chat so far is in, so nothing asked lands above it", async () => {
+    let loaded: (v: unknown) => void = () => {};
+    serve([READY], { "/api/ask?agent=dev&q=": [MEMORY], "/api/chat?agent=dev": [new Promise((ok) => (loaded = ok))] });
+    openChat("dev");
+    await settle();
+    const send = document.getElementById("chat-send") as HTMLButtonElement;
+    expect([send.disabled, (document.getElementById("chat-q") as HTMLTextAreaElement).disabled]).toEqual([true, true]);
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).placeholder).toBe("Ask dev about its work");
+    loaded(DEV_SO_FAR);
+    await settle();
+    expect(send.disabled).toBe(false);
+    expect(messages()).toHaveLength(2);
+  });
+
+  it("reopening the same agent shows the same chat with what was asked since", async () => {
+    const asked: [string, string][] = [
+      ["you", "and the second one?"],
+      ["dev", "the cart total"],
+    ];
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY, MEMORY],
+      "/api/chat?agent=dev": [DEV_SO_FAR, chatOf("dev", ...SO_FAR, ...asked)],
+      "/api/reason": [{ answer: "the cart total", mode: "session", used: 0 }],
+    });
+    openChat("dev");
+    await settle();
+    ask("and the second one?");
+    await settle();
+    closeChat();
+    openChat("dev");
+    await settle();
+    expect(messages()).toEqual([...SO_FAR, ...asked]);
+    expect(chatCalls()).toEqual(["/api/chat?agent=dev", "/api/chat?agent=dev"]); // read again, not kept in the page
+  });
+
+  it("switching agents shows only that agent's chat, and the advisor only its own", async () => {
+    const setup = [line("you", GUIDE_Q), line("advisor", "Step 1: the settings.")];
+    serve([{ ...READY, history: setup }], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [DEV_SO_FAR],
+      "/api/ask?agent=ops&q=": [MEMORY],
+      "/api/chat?agent=ops": [chatOf("ops", ["you", "anything paging?"], ["ops", "all quiet"])],
+    });
+    const pick = () => document.getElementById("chat-who") as HTMLSelectElement;
+    openChat("dev");
+    await settle();
+    pick().value = "ops";
+    pick().dispatchEvent(new Event("change"));
+    await settle();
+    expect(messages()).toEqual([
+      ["you", "anything paging?"],
+      ["ops", "all quiet"],
+    ]);
+    pick().value = ADVISOR;
+    pick().dispatchEvent(new Event("change"));
+    await settle();
+    expect(lines().at(-1)).toBe(ALL_SET);
+    expect(messages()).toEqual([
+      ["you", GUIDE_Q],
+      ["advisor", "Step 1: the settings."],
+    ]);
+    expect(chatCalls()).toEqual(["/api/chat?agent=dev", "/api/chat?agent=ops"]); // the advisor's comes with its status
+  });
+
+  it("a chat that lands after the box moved on to another agent is dropped", async () => {
+    let late: (v: unknown) => void = () => {};
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [new Promise((ok) => (late = ok))],
+      "/api/ask?agent=ops&q=": [MEMORY],
+      "/api/chat?agent=ops": [chatOf("ops", ["you", "anything paging?"], ["ops", "all quiet"])],
+    });
+    openChat("dev");
+    openChat("ops");
+    await settle();
+    late(DEV_SO_FAR);
+    await settle();
+    expect(messages()).toEqual([
+      ["you", "anything paging?"],
+      ["ops", "all quiet"],
+    ]);
+    expect((document.getElementById("chat-q") as HTMLTextAreaElement).placeholder).toBe("Ask ops about its work");
+  });
+
+  it("with no server the chat so far is empty and a question still says so", async () => {
+    serve([READY]); // nothing answers the agent's routes
+    openChat("dev");
+    await settle();
+    expect(messages()).toEqual([]);
+    ask("hello?");
+    await settle();
+    expect(messages()).toEqual([
+      ["you", "hello?"],
+      ["error", "needs the local server (ai-fact serve)"],
+    ]);
+  });
+});

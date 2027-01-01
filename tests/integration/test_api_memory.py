@@ -1,15 +1,18 @@
-"""Agent memory and the system index: GET /api/ask, /api/knowledge and /api/search, and POST /api/reason."""
+"""Agent memory and the system index: GET /api/ask, /api/knowledge and /api/search, POST /api/reason, and the
+agent's chat it keeps, GET /api/chat."""
 
 import json
+import re
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from ai_fact import claude, memory
+from ai_fact import claude, memory, paths
 from tests.conftest import FAKE_CLAUDE, Sandbox, script
 from tests.integration.api_client import page_client
 
@@ -176,6 +179,7 @@ def test_the_page_gets_the_whole_answer_and_memory_keeps_its_first_300_character
     monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "long-winded", f"echo {'z' * 400}")))
     assert api.post("/api/reason", json={"agent": "dev", "q": "why?"}).json()["answer"] == "z" * 400
     assert asked("dev") == [f"Q: why? — A(reasoned): {'z' * 300}"]
+    assert chat(api, "dev") == [("you", "why?"), ("dev", "z" * 400)], "the chat keeps the whole answer"
 
 
 @pytest.mark.parametrize("body", [{}, {"agent": "dev"}, {"q": "why?"}, {"agent": "  ", "q": "why?"}, {"agent": None}])
@@ -204,3 +208,185 @@ def test_when_claude_cannot_answer_the_agent_says_why(
 
     monkeypatch.setattr(claude, "reason", too_slow)
     assert answer() == "(the agent took too long)"
+
+
+# ---------- an agent's chat: what POST /api/reason asked and answered, as GET /api/chat returns it ----------
+
+
+def chat(api: TestClient, agent: str) -> list[tuple[str, str]]:
+    """Who said what in an agent's chat, oldest first."""
+    return [(m["who"], m["text"]) for m in api.get("/api/chat", params={"agent": agent}).json()["history"]]
+
+
+def chat_sent(sandbox: Sandbox) -> str | None:
+    """The chat so far that went with the last question claude got; None when none did."""
+    prompt = sandbox.claude_calls()[-1]["argv"][-1]
+    m = re.search(r"Your chat with the person so far, oldest first:\n(.*)\n\nQuestion: ", prompt, re.S)
+    return m[1] if m else None
+
+
+def saved_chat(agent: str, texts: list[str]) -> None:
+    """An agent's chat file holding these messages, the person's and the agent's in turn."""
+    f = paths.chat_log(agent)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"who": agent if i % 2 else "you", "text": t, "at": "2026-12-31T10:00:00+00:00"} for i, t in enumerate(texts)
+    ]
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_each_answer_goes_into_the_agents_chat_after_its_question(api: TestClient, sandbox: Sandbox) -> None:
+    one = api.post("/api/reason", json={"agent": " dev ", "q": "what did you fix?"}).json()["answer"]
+    two = api.post("/api/reason", json={"agent": "dev", "q": "and the second one?"}).json()["answer"]
+    r = api.get("/api/chat?agent=dev")
+    assert (r.status_code, r.json()["agent"]) == (200, "dev")
+    assert chat(api, "dev") == [
+        ("you", "what did you fix?"),
+        ("dev", one),
+        ("you", "and the second one?"),
+        ("dev", two),
+    ]
+    assert all(m["at"] for m in r.json()["history"])
+    assert [p.relative_to(sandbox.data).as_posix() for p in sandbox.data.rglob("*.jsonl")] == ["logs/chats/dev.jsonl"]
+
+
+def test_a_follow_up_goes_to_the_copy_of_its_session_with_the_chat_so_far(api: TestClient, sandbox: Sandbox) -> None:
+    sessions(sandbox, {"dev": "s1"})
+    one = api.post("/api/reason", json={"agent": "dev", "q": "what did you fix?"}).json()
+    assert chat_sent(sandbox) is None, "no chat yet: the prompt is as it was"
+    two = api.post("/api/reason", json={"agent": "dev", "q": "and the second one?"}).json()
+    assert (one["mode"], two["mode"]) == ("session", "session")
+    assert sandbox.claude_calls()[-1]["argv"][-1].endswith(
+        "No tools are available here.\n\nYour chat with the person so far, oldest first:\n"
+        f"Person: what did you fix?\nYou: {one['answer']}\n\nQuestion: and the second one?"
+    )
+
+
+def test_a_follow_up_answered_from_memory_goes_with_the_chat_so_far_too(api: TestClient, sandbox: Sandbox) -> None:
+    one = api.post("/api/reason", json={"agent": "dev", "q": "what did you fix?"}).json()
+    assert chat_sent(sandbox) is None, "no chat yet: the prompt is as it was"
+    two = api.post("/api/reason", json={"agent": "dev", "q": "and the second one?"}).json()
+    assert (one["mode"], two["mode"]) == ("memory", "memory")
+    assert sandbox.claude_calls()[-1]["argv"][-1].endswith(
+        f"\n\nYour chat with the person so far, oldest first:\nPerson: what did you fix?\nYou: {one['answer']}\n\n"
+        "Question: and the second one?\nAnswer in a few sentences, only from your memory. "
+        "If your memory doesn't cover it, say so plainly."
+    )
+
+
+def test_the_chat_sent_with_a_question_is_its_last_10_messages_in_at_most_8000_characters(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    def line(i: int, text: str) -> str:
+        return f"{'You' if i % 2 else 'Person'}: {text}"
+
+    saved_chat("dev", [f"m{i}" for i in range(12)])
+    api.post("/api/reason", json={"agent": "dev", "q": "next?"})
+    assert chat_sent(sandbox) == "\n".join(line(i, f"m{i}") for i in range(2, 12))
+    saved_chat("dev", [chr(97 + i) * 1000 for i in range(10)])  # ten lines of about 1,000 characters
+    api.post("/api/reason", json={"agent": "dev", "q": "next?"})
+    sent = chat_sent(sandbox) or ""
+    assert sent == "\n".join(line(i, chr(97 + i) * 1000) for i in range(3, 10)), "the oldest are dropped first"
+    assert len(sent) <= 8000
+    saved_chat("dev", ["z" * 9000])
+    api.post("/api/reason", json={"agent": "dev", "q": "next?"})
+    assert chat_sent(sandbox) == ("Person: " + "z" * 9000)[:8000], "the newest alone keeps its start"
+
+
+def test_only_a_real_answer_goes_into_the_chat(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def answer() -> str:
+        reply: str = api.post("/api/reason", json={"agent": "dev", "q": "why?"}).json()["answer"]
+        return reply
+
+    sessions(sandbox, {"dev": "s1"})  # each time its copy fails first, then its memory does
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fail")
+    assert answer() == "error: session gone"  # shown as before
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "silent", "exit 0")))
+    assert answer() == "(no answer)"
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "half", "echo half an answer; exit 1")))
+    assert answer() == "half an answer"
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(sandbox.bin / "not-installed"))
+    assert answer() == "claude CLI not found — install Claude Code to let the agent reason."
+
+    def too_slow(prompt: str, timeout: float = 120) -> Any:
+        raise subprocess.TimeoutExpired("claude", timeout)
+
+    monkeypatch.setattr(claude, "reason", too_slow)
+    assert answer() == "(the agent took too long)"
+    assert chat(api, "dev") == []
+    assert not paths.chat_log("dev").exists()
+
+
+def test_each_agent_keeps_its_own_chat_and_one_named_advisor_never_mixes_with_the_advisors(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    dev = api.post("/api/reason", json={"agent": "dev", "q": "and you?"}).json()["answer"]
+    agent = api.post("/api/reason", json={"agent": "advisor", "q": "what are you on?"}).json()["answer"]
+    setup = api.post("/api/advisor/chat", json={"q": "what next?"}).json()["answer"]
+    assert chat(api, "dev") == [("you", "and you?"), ("dev", dev)]
+    assert chat(api, "advisor") == [("you", "what are you on?"), ("advisor", agent)]
+    assert [(m["who"], m["text"]) for m in api.get("/api/advisor").json()["history"]] == [
+        ("you", "what next?"),
+        ("advisor", setup),
+    ]
+    assert chat(api, "ops") == []
+    api.post("/api/reason", json={"agent": "advisor", "q": "and then?"})
+    assert chat_sent(sandbox) == f"Person: what are you on?\nYou: {agent}", "its own chat, not the setup chat"
+    logs = sorted(p.relative_to(paths.logs_dir()).as_posix() for p in paths.logs_dir().rglob("*.jsonl"))
+    assert logs == ["advisor.jsonl", "chats/advisor.jsonl", "chats/dev.jsonl"]
+
+
+@pytest.mark.parametrize(
+    "query", ["", "?agent=", "?agent=%20", "?agent=ghost"], ids=["none", "blank", "space", "unknown"]
+)
+def test_a_blank_or_unknown_agent_has_an_empty_chat(api: TestClient, query: str) -> None:
+    saved_chat("item", ["hi", "hello"])  # the file a name that cleans to nothing would read
+    r = api.get("/api/chat" + query)
+    assert (r.status_code, r.json()) == (200, {"agent": "ghost" if "ghost" in query else "", "history": []})
+
+
+def test_an_agents_chat_recovers_from_a_torn_line_and_returns_its_last_50(api: TestClient) -> None:
+    f = paths.chat_log("dev")
+    f.parent.mkdir(parents=True)
+    rows = [{"who": "you", "text": f"q{i}\u0000", "at": "2026-12-31T10:00:00+00:00"} for i in range(60)]
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n" + '{"who": "you", "te')
+    answer = api.post("/api/reason", json={"agent": "dev", "q": "hi"}).json()["answer"]
+    assert f.read_text().split("\n")[-4] == '{"who": "you", "te', (
+        "the torn line ends with a newline, so it swallows nothing"
+    )
+    history = chat(api, "dev")
+    assert len(history) == 50
+    assert history[:2] == [("you", "q12\ufffd"), ("you", "q13\ufffd")], "a NUL shows as U+FFFD"
+    assert history[-2:] == [("you", "hi"), ("dev", answer)]
+
+
+def test_a_second_question_to_an_agent_still_answering_is_a_409_that_asks_nothing(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked, go = threading.Event(), threading.Event()
+    real = claude.reason
+
+    def held(prompt: str, timeout: float = 120) -> Any:
+        if "\nQuestion: one\n" in prompt:  # the first question waits here until the test lets it go
+            asked.set()
+            go.wait(10)
+        return real(prompt, timeout=timeout)
+
+    monkeypatch.setattr(claude, "reason", held)
+    first: list[Any] = []
+    t = threading.Thread(target=lambda: first.append(api.post("/api/reason", json={"agent": "dev", "q": "one"})))
+    t.start()
+    try:
+        assert asked.wait(10), "the first question is being answered"
+        r = api.post("/api/reason", json={"agent": "Dev", "q": "two"})  # a name that cleans to the same chat
+        assert (r.status_code, r.json()) == (409, {"error": "Dev is still answering the last question"})
+        assert "answer" in api.post("/api/reason", json={"agent": "ops", "q": "three"}).json(), "others still answer"
+    finally:
+        go.set()
+        t.join(timeout=20)
+    assert first[0].status_code == 200
+    assert chat(api, "dev") == [("you", "one"), ("dev", first[0].json()["answer"])]
+    assert not [c for c in sandbox.claude_calls() if "Question: two" in c["argv"][-1]]
+    assert "answer" in api.post("/api/reason", json={"agent": "dev", "q": "four"}).json(), "free once it answered"
