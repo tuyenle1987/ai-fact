@@ -58,6 +58,20 @@ def chat(agent: str) -> dict[str, Any]:
         return {"agent": agent, "history": chats.read(paths.chat_log(key), HISTORY), "asking": ASKING.get(key)}
 
 
+def clear(agent: str) -> dict[str, bool]:
+    """Deletes an agent's chat and nothing else: its memory and its Claude Code session stay. Busy while it answers
+    a question, whose answer would go into the chat after it. A blank agent is a ValueError (a 400)."""
+    agent = agent.strip()
+    if not agent:
+        raise ValueError("agent required")
+    key = _chat_key(agent)
+    with GUARD:  # as reason() checks: a question is either being answered (Busy) or starts after, in the new chat
+        if key in ASKING:
+            raise Busy(f"{agent} is still answering the last question")
+        paths.chat_log(key).unlink(missing_ok=True)
+    return {"ok": True}
+
+
 def reason(agent: str | None, q: str | None) -> dict[str, Any]:
     """Let an agent actually REASON about a question: a copy of its own session answers when it has one (mode
     "session"), else its persona + recalled memory go into `claude -p` (mode "memory"). Either way the question goes

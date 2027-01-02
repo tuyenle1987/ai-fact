@@ -1,7 +1,7 @@
-"""What stands in front of every route, as in the old server: only the page's own origin may POST, only GET and
-POST exist, a body is JSON whatever its Content-Type, errors are {"error": ...} with the old status codes, and
-the server listens on 127.0.0.1 only. New: a request under a Host other than its own name, or one a browser says
-another page sent, is a 403."""
+"""What stands in front of every route, as in the old server: only the page's own origin may POST, a body is JSON
+whatever its Content-Type, errors are {"error": ...} with the old status codes, and the server listens on 127.0.0.1
+only. New: DELETE, which clears a chat, is the one method besides GET and POST, from the page's own origin only; a
+request under a Host other than its own name, or one a browser says another page sent, is a 403."""
 
 import asyncio
 import http.client
@@ -39,7 +39,9 @@ ENDPOINTS = {
     ("get", "/api/advisor"),  # new: the advisor next to the Main Hall
     *[("post", f"/api/advisor/{name}") for name in ("install", "login", "chat")],
     ("get", "/api/advisor/chat"),
+    ("delete", "/api/advisor/chat"),
     ("get", "/api/chat"),  # new: an agent's chat in the chat box
+    ("delete", "/api/chat"),
 }
 REFUSED = (403, {"error": "origin not allowed (same-origin only)"})
 POSTS = {  # one body per POST, each of which would write something
@@ -114,6 +116,19 @@ def test_a_post_from_anywhere_but_the_page_is_refused_before_it_does_anything(
     assert not (sandbox.home / ".claude").exists()
     assert sandbox.claude_calls() == []
     assert not sandbox.curl_log.exists(), "the advisor's installer ran"
+
+
+@pytest.mark.parametrize("origin", [None, "http://evil.example", "null", "http://localhost:9999"])
+def test_a_delete_from_anywhere_but_the_page_is_refused_and_clears_nothing(origin: str | None) -> None:
+    kept = [paths.chat_log("dev"), paths.advisor_log(), paths.advisor_session_file()]
+    for f in kept:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}\n")
+    with page_client(origin=origin) as api:
+        for path in ("/api/chat?agent=dev", "/api/advisor/chat"):
+            r = api.delete(path)
+            assert (r.status_code, r.json()) == REFUSED, path
+    assert [f.exists() for f in kept] == [True, True, True]
 
 
 @pytest.mark.parametrize("origin", ["http://localhost:8787", "http://127.0.0.1:8787"])
@@ -337,8 +352,8 @@ def stdlib_reply(method: str) -> tuple[int, dict[str, str], bytes]:
     return reply
 
 
-@pytest.mark.parametrize("method", ["PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"])
-def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_501_page(
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "OPTIONS", "HEAD"])
+def test_only_get_post_and_delete_exist_and_any_other_method_gets_the_stdlib_servers_501_page(
     api: TestClient, method: str
 ) -> None:
     preflight = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
@@ -361,6 +376,7 @@ def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_50
         ("GET", "/api/install"),  # POST only
         ("POST", "/api/ping"),  # GET only
         ("POST", "/api/playbooks/view"),
+        *[("DELETE", path) for path in ("/", "/api/state", "/api/nope")],  # a DELETE clears a chat, nothing else
         # the old server compared the whole path, query and all, except for the routes that read a query
         *[("GET", f"{path}?x=1") for path in ("/", "/index.html", "/api/ping", "/api/state")],
         *[("GET", f"/api/{path}?x=1") for path in ("playbooks", "progress", "limits", "usage")],
@@ -368,6 +384,7 @@ def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_50
         *[("POST", f"/api/advisor/{path}?x=1") for path in ("install", "login", "chat")],
         ("GET", "/api/advisor?x=1"),
         ("GET", "/api/advisor/chat?x=1"),
+        ("DELETE", "/api/advisor/chat?x=1"),
     ],
 )
 def test_an_unknown_path_or_the_other_method_is_a_404(api: TestClient, method: str, path: str) -> None:

@@ -133,7 +133,8 @@ connectors, a first watcher, a first workflow task), and each question goes with
 your current setup: Claude Code's version and sign-in, counts, and names, but never a connector's
 target or note, a setting's value, a login, a path or a file's contents. Start the setup guide
 walks you through it one step at a time. The session id is kept in `runs/advisor-session.json`
-and the chat in `logs/advisor.jsonl`, in the data dir.
+and the chat in `logs/advisor.jsonl`, in the data dir. Clear, in the box (click it twice), deletes
+both, so your next question begins a new session.
 
 On every turn it also reads this README and the architecture notes (`docs/ARCHITECTURE.md`), so
 it can answer how anything in ai-fact works. It runs with Claude Code's system-prompt snapshot off:
@@ -191,7 +192,8 @@ instead; the chat says which one answered.
 
 Each agent keeps its own chat, in `logs/chats/<agent>.jsonl` in the data dir, and shows it again
 when you click it. Each question goes with up to its last 10 messages, so a follow-up like "and the
-second one?" is understood.
+second one?" is understood. Clear (click it twice) deletes that chat and nothing else: the agent's
+memory and its Claude Code session stay.
 
 Recall is **recency + keyword** out of the box (zero deps). For semantic ("what did we
 learn about X") recall, turn on a local embedder once:

@@ -1,5 +1,5 @@
 """The advisor's API, against the fake claude and a fake curl: whether Claude Code is there and signed in, its
-official installer, its sign-in, and the setup chat in a Claude Code session of its own."""
+official installer, its sign-in, and the setup chat in a Claude Code session of its own, and clearing it."""
 
 import contextlib
 import json
@@ -594,6 +594,39 @@ def test_a_turn_goes_into_the_chat_under_the_lock_a_read_of_the_chat_waits_for(
         assert t.is_alive(), "the read waits for the lock"
     t.join(10)
     assert [m["who"] for m in got[0].json()["history"]] == ["you", "advisor"]
+
+
+def test_clearing_the_chat_deletes_it_and_its_session_so_the_next_turn_begins_a_new_one(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "one"}).json()
+    first = json.loads(paths.advisor_session_file().read_text())["id"]
+    r = api.delete("/api/advisor/chat")
+    assert (r.status_code, r.json()) == (200, {"ok": True})
+    assert (paths.advisor_log().exists(), paths.advisor_session_file().exists()) == (False, False)
+    assert api.get("/api/advisor/chat").json() == {"history": [], "asking": None}
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "two"}).json()
+    argv = chat_calls(sandbox)[-1]
+    new = json.loads(paths.advisor_session_file().read_text())["id"]
+    assert (argv[-3:-1], "--resume" in argv) == (["--session-id", new], False)
+    assert new != first
+    history = advisor.history()
+    assert (len(history), history[0]["text"]) == (2, "two"), "only the new turn"
+    assert api.delete("/api/advisor/chat").json() == {"ok": True}
+    assert api.delete("/api/advisor/chat").json() == {"ok": True}, "a chat already empty clears too"
+
+
+def test_clearing_the_chat_while_a_turn_runs_is_a_409_that_deletes_nothing(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "one"}).json()
+    sid = paths.advisor_session_file().read_text()
+    with turning(api, monkeypatch, "two") as done:
+        r = api.delete("/api/advisor/chat")
+        assert (r.status_code, r.json()) == (409, {"error": "the advisor is still answering the last question"})
+    assert "answer" in done[0].json()
+    assert [m["text"] for m in advisor.history()][::2] == ["one", "two"]
+    assert paths.advisor_session_file().read_text() == sid, "the same session"
 
 
 def test_a_chat_with_no_claude_code_says_so(api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -204,6 +204,17 @@ def chat(q: Any) -> dict[str, Any]:
         TALKING.release()
 
 
+def clear() -> dict[str, bool]:
+    """Deletes the chat and the session id, so the next question begins a new session. Busy while a turn runs, whose
+    answer and session would be saved after them."""
+    with GUARD:  # as a turn sets its question: it is either running (Busy) or starts after, with no session
+        if ASKING:
+            raise Busy("the advisor is still answering the last question")
+        paths.advisor_log().unlink(missing_ok=True)
+        paths.advisor_session_file().unlink(missing_ok=True)
+    return {"ok": True}
+
+
 def _turn(q: str) -> dict[str, Any]:
     """The session is saved only once a turn it began answers, so a failed first turn leaves no id behind."""
     prompt, context = f"{snapshot()}\n\nThe person says:\n{q}", context_file()

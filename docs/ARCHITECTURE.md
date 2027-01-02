@@ -261,7 +261,10 @@ is left) and, when that is not the name itself, `_` and a hash of the name after
 messages, and as `asking` the question it is answering now): a real answer goes in with its question,
 in one hold of the lock that read takes, as `asking` ends, so no read finds the question in both; each
 question goes in either mode with the last 10 messages (at most 8000 characters, the oldest dropped
-first), and a second question while the agent still answers is a 409.
+first), and a second question while the agent still answers is a 409. `DELETE /api/chat?agent=`
+deletes that file alone, so the agent's memory and session stay: a 400 with no agent, and a 409 while
+it answers, checked in one hold of that lock, so a question is either still being answered or starts
+after the clear.
 
 ## The server
 
@@ -271,8 +274,9 @@ served from `static/`). It keeps the old stdlib server's wire behaviour, which `
 and `api/guards.py` hold in one place: an exact route that takes no query parameters answers 404
 when the URL has a query string; any POST reads its JSON body before its path, so bad JSON is a
 400 even on an unknown path; a body is read as the page sent it (`body.get(...)`, no 422 for a
-wrong shape: the old handler's 400 or 500 instead); a method other than GET or POST gets the
-stdlib's HTML 501 page; a POST whose Origin is not this server is refused (403). Before any of
+wrong shape: the old handler's 400 or 500 instead); a method other than GET, POST or DELETE (new:
+it clears a chat) gets the stdlib's HTML 501 page; a POST or a DELETE whose Origin is not this
+server is refused (403). Before any of
 that, on every method and path, a request whose Host is not `localhost:<port>` or `127.0.0.1:<port>`
 is refused (403, "host not allowed (local only)"): a DNS-rebinding page, whose own name resolves
 to 127.0.0.1, reads every GET as same-origin, and only its Host gives it away. A request a
@@ -303,7 +307,8 @@ note, setting value, login or path) before the question. A blank question or one
 characters is a 400 that writes nothing; a second turn while one runs is a 409. While a turn runs,
 its question is `asking` in `GET /api/advisor` and in `GET /api/advisor/chat`, the chat alone, which
 runs no claude, so the page polls it; its answer goes into the chat in one hold of the lock they read
-under, as an agent's does.
+under, as an agent's does. `DELETE /api/advisor/chat` deletes the chat and `runs/advisor-session.json`,
+so the next turn begins a new session; while a turn runs it is a 409.
 
 On every turn the advisor reads `runs/advisor-context.md`: advisor.md, then the README, then these
 notes, each under a heading, so it can answer how anything in ai-fact works. The wheel carries both
@@ -327,7 +332,9 @@ that sentence out. The chat box (`popups/chat.ts`) is one box for the advisor an
 picked from a list at its top. Opened to one still answering a question (after a close, a switch or a
 reload), it shows that question with thinking…, keeps the field off and reads the chat every 2 seconds
 until `asking` is null, then draws the chat from that read; a question that did not go in shows with
-an error. For the advisor it runs the same steps whether it opened by itself or
+an error. Its Clear deletes the chat of whoever it is open to, on a second click within 3 seconds; it
+is off while the chat is empty or a question is being answered, and a refusal or no server shows as an
+error with the chat kept. For the advisor it runs the same steps whether it opened by itself or
 from a click on its figure in the city: it opens by itself on load while Claude Code is missing or
 signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
 the server. To work on it, run `npm run dev` in `web/` (a watching build) next to

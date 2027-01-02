@@ -1,7 +1,7 @@
-"""The checks in front of every route: the Host must name this server, only GET and POST exist, a POST must come
-from this page and no request from another one. The server reads any body as JSON and /api/ask writes on a GET, so
-these stop a cross-site form, <img> or fetch; binding 127.0.0.1 alone does not. Nor does it stop DNS rebinding: a
-page whose own name resolves to 127.0.0.1 reads every GET as same-origin, and only its Host header gives it away."""
+"""The checks in front of every route: the Host must name this server, only GET, POST and DELETE exist, a POST or
+DELETE must come from this page and no request from another one. The server reads any body as JSON and /api/ask
+writes on a GET, so these stop a cross-site form, <img> or fetch; binding 127.0.0.1 alone does not. Nor does it stop
+DNS rebinding: a page whose own name resolves to 127.0.0.1 reads every GET as same-origin; its Host gives it away."""
 
 import html
 from http import HTTPStatus
@@ -62,10 +62,10 @@ class SameOriginOnly:
                 await JSONResponse({"error": "host not allowed (local only)"}, 403)(scope, receive, send)
                 return
             method = scope["method"]
-            if method not in ("GET", "POST"):
+            if method not in ("GET", "POST", "DELETE"):
                 await unsupported(method)(scope, receive, send)
                 return
-            if (method == "POST" and not origin_ok(scope)) or cross_site(scope):
+            if (method != "GET" and not origin_ok(scope)) or cross_site(scope):
                 await JSONResponse({"error": "origin not allowed (same-origin only)"}, 403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)

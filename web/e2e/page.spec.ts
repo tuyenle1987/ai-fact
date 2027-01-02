@@ -125,4 +125,11 @@ test("a first visit opens the advisor by itself: it checks Claude Code and the s
   await page.mouse.click(at.x, at.y);
   await expect(page.locator("#chat-msgs")).toContainText("Guide me through setting up ai-fact, one step at a time.");
   await expect(page.locator("#adv-guide")).toBeHidden();
+
+  // Clear, clicked twice: the browser's DELETE carries this page's Origin, so the server clears the chat
+  await page.click("#chat-clear");
+  await expect(page.locator("#chat-clear")).toHaveText("Clear? Click again");
+  await page.click("#chat-clear");
+  await expect(page.locator("#chat-msgs")).toBeEmpty();
+  await expect(page.locator("#adv-guide")).toBeVisible();
 });

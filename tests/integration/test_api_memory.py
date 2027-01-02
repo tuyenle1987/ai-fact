@@ -1,5 +1,5 @@
 """Agent memory and the system index: GET /api/ask, /api/knowledge and /api/search, POST /api/reason, and the
-agent's chat it keeps, GET /api/chat."""
+agent's chat it keeps, GET /api/chat, which DELETE /api/chat clears."""
 
 import contextlib
 import json
@@ -495,3 +495,47 @@ def test_the_pair_goes_into_the_chat_under_the_lock_a_read_of_the_chat_waits_for
         assert t.is_alive(), "the read waits for the lock"
     t.join(10)
     assert [m["who"] for m in got[0].json()["history"]] == ["you", "dev"]
+
+
+# ---------- clearing an agent's chat: DELETE /api/chat ----------
+
+
+def test_clearing_an_agents_chat_deletes_that_chat_alone_and_keeps_its_memory_and_session(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    for agent in ("Dev", "dev", "ops"):  # Dev's chat is not dev.jsonl: the name is not its own slug
+        assert "answer" in api.post("/api/reason", json={"agent": agent, "q": "what did you fix?"}).json()
+    sessions(sandbox, {"Dev": "5b7e3c52-6f0e-4d7a-9d43-0c5f1a2b3c4d"})
+    kept = {agent: chat(api, agent) for agent in ("dev", "ops")}
+    assert [len(c) for c in kept.values()] == [2, 2]
+    remembered = asked("Dev")
+    assert len(remembered) == 1, "the question it was asked"
+    r = api.delete("/api/chat?agent=%20Dev%20")
+    assert (r.status_code, r.json()) == (200, {"ok": True})
+    assert chat(api, "Dev") == []
+    assert {agent: chat(api, agent) for agent in ("dev", "ops")} == kept, "dev's and ops's chats stay"
+    assert sorted(f.name for f in (paths.logs_dir() / "chats").iterdir()) == ["dev.jsonl", "ops.jsonl"]
+    assert asked("Dev") == remembered, "its memory stays"
+    sessions_file = sandbox.data / "runs" / "agent-sessions.json"
+    assert json.loads(sessions_file.read_text()) == {"Dev": "5b7e3c52-6f0e-4d7a-9d43-0c5f1a2b3c4d"}, "its session stays"
+    assert api.delete("/api/chat?agent=Dev").json() == {"ok": True}, "a chat already empty clears too"
+
+
+def test_clearing_a_chat_while_its_agent_answers_is_a_409_that_deletes_nothing(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    so_far = ["what did you fix?", "the null check"]
+    saved_chat("dev", so_far)
+    with answering(api, monkeypatch, json.dumps({"agent": "dev", "q": "and the second one?"})) as done:
+        r = api.delete("/api/chat?agent=dev")
+        assert (r.status_code, r.json()) == (409, {"error": "dev is still answering the last question"})
+        assert api.delete("/api/chat?agent=ops").json() == {"ok": True}, "another agent's clears"
+    assert [text for _, text in chat(api, "dev")] == [*so_far, "and the second one?", done[0].json()["answer"]]
+
+
+@pytest.mark.parametrize("query", ["", "?agent=", "?agent=%20"], ids=["none", "blank", "space"])
+def test_clearing_needs_an_agent(api: TestClient, query: str) -> None:
+    saved_chat("item", ["hi", "hello"])  # agent item's chat: a blank name, which cleans to item, does not clear it
+    r = api.delete("/api/chat" + query)
+    assert (r.status_code, r.json()) == (400, {"error": "agent required"})
+    assert chat(api, "item") == [("you", "hi"), ("item", "hello")]

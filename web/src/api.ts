@@ -10,6 +10,10 @@ export function post<T>(url: string, body: unknown): Promise<T> {
   );
 }
 
+export function del<T>(url: string): Promise<T> {
+  return fetch(url, { method: "DELETE" }).then((r) => r.json() as Promise<T>);
+}
+
 export function query(params: Record<string, string>): string {
   return new URLSearchParams(params).toString();
 }

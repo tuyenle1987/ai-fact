@@ -47,6 +47,7 @@ const lines = () => [...(document.getElementById("chat-top")?.children ?? [])].m
 const click = (id: string) => (document.getElementById(id) as HTMLElement).click();
 const thinking = () => document.getElementById("chat-wait")?.style.display === "";
 const fieldAndSendOff = () => [(document.getElementById("chat-q") as HTMLTextAreaElement).disabled, (document.getElementById("chat-send") as HTMLButtonElement).disabled];
+const clearer = () => document.getElementById("chat-clear") as HTMLButtonElement;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // the polls every 2 s
@@ -362,6 +363,24 @@ describe("the advisor's chat", () => {
     expect(document.getElementById("adv-guide")?.style.display).toBe("none");
     expect(calls.filter((c) => c.startsWith("GET"))).toEqual(["GET /api/advisor", "GET /api/advisor", "GET /api/advisor/chat", "GET /api/advisor/chat"]);
   });
+
+  it("Clear, clicked twice, empties the chat and brings Start the setup guide back", async () => {
+    const history = [
+      { who: "you", text: GUIDE_Q, at: "2026-12-31T10:00:00+00:00" },
+      { who: "advisor", text: "Step 1: the settings.", at: "2026-12-31T10:00:09+00:00" },
+    ];
+    const calls = serve([{ ...READY, history }], { "DELETE /api/advisor/chat": [{ ok: true }] });
+    openAdvisor();
+    await settle();
+    expect(document.getElementById("adv-guide")?.style.display).toBe("none");
+    click("chat-clear");
+    click("chat-clear");
+    await settle();
+    expect(calls.at(-1)).toBe("DELETE /api/advisor/chat");
+    expect(messages()).toEqual([]);
+    expect(document.getElementById("adv-guide")?.style.display).toBe("");
+    expect([clearer().disabled, clearer().textContent, ...fieldAndSendOff()]).toEqual([true, "Clear", false, false]);
+  });
 });
 
 describe("one chat box for the advisor and every agent", () => {
@@ -655,5 +674,107 @@ describe("each agent keeps its chat", () => {
     await poll();
     await poll();
     expect(chatCalls()).toHaveLength(3);
+  });
+
+  const deletes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => url);
+
+  it("Clear asks for a second click, then empties the chat; its latest work stays", async () => {
+    serve([READY], { "/api/ask?agent=dev&q=": [MEMORY], "/api/chat?agent=dev": [DEV_SO_FAR], "DELETE /api/chat?agent=dev": [{ ok: true }] });
+    openChat("dev");
+    await settle();
+    expect([clearer().disabled, clearer().textContent]).toEqual([false, "Clear"]);
+    click("chat-clear");
+    expect([clearer().textContent, deletes()]).toEqual(["Clear? Click again", []]);
+    click("chat-clear");
+    expect([clearer().disabled, ...fieldAndSendOff()]).toEqual([true, false, true]); // while it clears
+    await settle();
+    expect(deletes()).toEqual(["/api/chat?agent=dev"]);
+    expect(messages()).toEqual([]);
+    expect(document.getElementById("chat-top")?.textContent).toContain("opened PR 12");
+    expect([clearer().disabled, clearer().textContent, ...fieldAndSendOff()]).toEqual([true, "Clear", false, false]);
+  });
+
+  it("an armed Clear goes back after 3 seconds, and a click then only arms it again", async () => {
+    serve([READY], { "/api/ask?agent=dev&q=": [MEMORY], "/api/chat?agent=dev": [DEV_SO_FAR] });
+    openChat("dev");
+    await settle();
+    click("chat-clear");
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(clearer().textContent).toBe("Clear? Click again");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(clearer().textContent).toBe("Clear");
+    click("chat-clear");
+    expect([clearer().textContent, deletes(), messages()]).toEqual(["Clear? Click again", [], SO_FAR]);
+  });
+
+  it("Clear is off while the chat is empty, while a question is answered, and while one asked earlier is", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const pair: [string, string][] = [
+      ["you", "hello?"],
+      ["dev", "the cart total"],
+    ];
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY, MEMORY],
+      "/api/chat?agent=dev": [chatOf("dev"), asking(chatOf("dev", ...pair), "and then?"), chatOf("dev", ...pair, ["you", "and then?"], ["dev", "done"])],
+      "/api/reason": [new Promise((ok) => (answer = ok))],
+    });
+    openChat("dev");
+    await settle();
+    expect(clearer().disabled).toBe(true); // nothing to clear
+    ask("hello?");
+    expect(clearer().disabled).toBe(true);
+    answer({ answer: "the cart total", mode: "session", used: 0 });
+    await settle();
+    expect(clearer().disabled).toBe(false);
+    click("chat-clear"); // armed, then a question: it goes back, and off
+    ask("and then?");
+    expect([clearer().disabled, clearer().textContent]).toEqual([true, "Clear"]);
+    closeChat();
+    openChat("dev"); // before that answer
+    await settle();
+    expect([thinking(), clearer().disabled]).toEqual([true, true]);
+    await poll();
+    expect([thinking(), clearer().disabled, deletes()]).toEqual([false, false, []]);
+  });
+
+  it("a 409 keeps the chat and shows why; with no server it says so", async () => {
+    const busy = "dev is still answering the last question";
+    serve([READY], { "/api/ask?agent=dev&q=": [MEMORY], "/api/chat?agent=dev": [DEV_SO_FAR], "DELETE /api/chat?agent=dev": [{ error: busy }] });
+    openChat("dev");
+    await settle();
+    click("chat-clear");
+    click("chat-clear");
+    await settle();
+    expect(messages()).toEqual([...SO_FAR, ["error", busy]]);
+    expect([clearer().disabled, clearer().textContent, ...fieldAndSendOff()]).toEqual([false, "Clear", false, false]);
+    click("chat-clear");
+    click("chat-clear"); // nothing answers it now
+    await settle();
+    expect(messages()).toEqual([...SO_FAR, ["error", busy], ["error", "needs the local server (ai-fact serve)"]]);
+  });
+
+  it("a clear that lands after the box moved on to another agent leaves that agent's chat alone", async () => {
+    let cleared: (v: unknown) => void = () => {};
+    const ops: [string, string][] = [
+      ["you", "anything paging?"],
+      ["ops", "all quiet"],
+    ];
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [DEV_SO_FAR],
+      "/api/ask?agent=ops&q=": [MEMORY],
+      "/api/chat?agent=ops": [chatOf("ops", ...ops)],
+      "DELETE /api/chat?agent=dev": [new Promise((ok) => (cleared = ok))],
+    });
+    openChat("dev");
+    await settle();
+    click("chat-clear");
+    click("chat-clear");
+    openChat("ops");
+    await settle();
+    cleared({ ok: true });
+    await settle();
+    expect(messages()).toEqual(ops);
+    expect([clearer().disabled, ...fieldAndSendOff()]).toEqual([false, false, false]);
   });
 });

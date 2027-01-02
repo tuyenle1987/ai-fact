@@ -1,6 +1,6 @@
 """Requests and errors the way the old stdlib server handled them: a body is JSON whatever its Content-Type
 and an empty one is {}; a query string parses as parse_qs did; an error is {"error": "..."}, 400 for a bad
-POST and 500 for a crash, never FastAPI's 422; a response carries only the fields its service set."""
+POST (or DELETE) and 500 for a crash, never FastAPI's 422; a response carries only the fields its service set."""
 
 import json
 from collections.abc import Callable, Coroutine, Sequence
@@ -69,8 +69,8 @@ class CompatRoute(APIRoute):
                 raise
             except ResponseValidationError as e:  # a file someone edited by hand: say what, not where in the code
                 return error(500, describe(e.errors()))
-            except ValueError as e:  # a bad value: the client's fault on a POST, a 500 on a GET as before
-                return error(400 if request.method == "POST" else 500, str(e))
+            except ValueError as e:  # a bad value: the client's fault on a POST or a DELETE, a 500 on a GET as before
+                return error(400 if request.method in ("POST", "DELETE") else 500, str(e))
             except Exception as e:  # answered here, not re-raised: the old server replied and logged nothing
                 return error(500, str(e))
 

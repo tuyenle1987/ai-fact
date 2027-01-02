@@ -1,10 +1,10 @@
 // The one chat box, for the advisor and for every agent. The advisor checks this computer, installs Claude Code, has
 // the person sign in, then chats about the setup; an agent shows its latest work, then answers from its Claude Code
 // session or its memory. Whoever it is open to, every line is plain text.
-import { getJSON, post, query } from "../api";
+import { del, getJSON, post, query } from "../api";
 import { byId, esc, maybeId, toast } from "../helpers";
 import { app, state } from "../state";
-import type { AdvisorInstall, AdvisorReply, AdvisorStatus, AgentChat, ChatSoFar, ReasonReply, Recall } from "../types";
+import type { AdvisorInstall, AdvisorReply, AdvisorStatus, AgentChat, ChatSoFar, ReasonReply, Recall, Reply } from "../types";
 
 export const ADVISOR = "advisor"; // who the box is open to for the advisor; any other who is an agent's name
 export const SEEN_KEY = "ai-fact-advisor"; // "all-set" once the advisor reached All set in this browser
@@ -15,6 +15,7 @@ export const SETUP_URL = "https://code.claude.com/docs/en/setup";
 export const POLL_MS = 2000;
 const NO_SERVER = "needs the local server (ai-fact serve)";
 const NO_ANSWER = "no answer came back: ask again";
+const CONFIRM_MS = 3000; // how long Clear waits for its second click
 
 interface Answer {
   who: string;
@@ -23,6 +24,7 @@ interface Answer {
 }
 
 let run = 0; // bumped on each open and close, so a flow or a reply meant for an earlier conversation stops there
+let armed = 0; // the timer a first click on Clear sets, to put it back; 0 while Clear waits for no second click
 
 function seen(): boolean {
   try {
@@ -72,7 +74,7 @@ function chatBox(): HTMLElement {
       <div id="chat-scroll" style="flex:1;overflow:auto;font-size:13px;line-height:1.6"><div id="chat-top"></div><div id="chat-msgs"></div></div>
       <div id="chat-wait" class="hint" style="display:none">thinking… (~10-30s)</div>
       <textarea id="chat-q" rows="2" style="margin-top:8px"></textarea>
-      <div class="actions" style="margin:6px 0 0"><button class="btn pri sm" id="chat-send">Send</button><button class="btn sm" id="adv-guide" style="display:none">Start the setup guide</button></div>
+      <div class="actions" style="margin:6px 0 0"><button class="btn pri sm" id="chat-send">Send</button><button class="btn sm" id="adv-guide" style="display:none">Start the setup guide</button><button class="btn sm" id="chat-clear" style="margin-left:auto">Clear</button></div>
     </div>`,
   );
   byId("chat-x").onclick = closeChat;
@@ -154,12 +156,16 @@ async function agentChat(who: string, live: () => boolean): Promise<void> {
   if (!live()) return;
   saved?.history.forEach((m) => message(m.who, m.text));
   if (saved?.asking && !(await answered(live, saved.asking, () => getJSON<AgentChat>(url)))) return;
-  composer(live, `Ask ${who} about its work`, (q) =>
-    post<ReasonReply>("/api/reason", { agent: who, q }).then((r) => ({
-      who: r.answer ? who : "error",
-      text: r.answer || r.error || "(no answer)",
-      hint: from(r),
-    })),
+  composer(
+    live,
+    `Ask ${who} about its work`,
+    (q) =>
+      post<ReasonReply>("/api/reason", { agent: who, q }).then((r) => ({
+        who: r.answer ? who : "error",
+        text: r.answer || r.error || "(no answer)",
+        hint: from(r),
+      })),
+    url,
   );
 }
 
@@ -201,27 +207,67 @@ async function answered(live: () => boolean, asking: string, read: () => Promise
   }
 }
 
-/** The question field and Send for one conversation; with no ask they stay off (the advisor's steps come first).
- * Enter sends, Shift+Enter is a new line. Returns what Send does, for a button that asks a set question. */
-function composer(live: () => boolean, placeholder: string, ask: ((q: string) => Promise<Answer>) | null): (text: string) => Promise<void> {
+/** Puts Clear back as it was before a first click. */
+function disarm(): void {
+  window.clearTimeout(armed);
+  armed = 0;
+  byId("chat-clear").textContent = "Clear";
+}
+
+/** The question field, Send and Clear for one conversation; with no ask they stay off (the advisor's steps come
+ * first). Enter sends, Shift+Enter is a new line. Clear, on while the chat shows a line and nothing is being answered,
+ * asks for a second click within CONFIRM_MS, then deletes the chat at the URL clear and, if it went, calls cleared.
+ * Returns what Send does, for a button that asks a set question. */
+function composer(
+  live: () => boolean,
+  placeholder: string,
+  ask: ((q: string) => Promise<Answer>) | null,
+  clear = "",
+  cleared = (): void => {},
+): (text: string) => Promise<void> {
   const box = byId<HTMLTextAreaElement>("chat-q"),
     send = byId<HTMLButtonElement>("chat-send"),
+    wipe = byId<HTMLButtonElement>("chat-clear"),
     wait = byId("chat-wait");
+  const idle = (on: boolean): void => {
+    disarm();
+    send.disabled = !on;
+    wipe.disabled = !on || !byId("chat-msgs").children.length;
+  };
   box.placeholder = placeholder;
-  box.disabled = send.disabled = !ask;
+  box.disabled = !ask;
+  idle(!!ask);
   async function go(text: string): Promise<void> {
     const q = text.trim();
     if (!ask || !q || send.disabled) return;
     message("you", q);
     byId("adv-guide").style.display = "none";
-    send.disabled = true;
+    idle(false);
     wait.style.display = "";
     const a = await ask(q).catch((): Answer => ({ who: "error", text: NO_SERVER }));
     if (!live()) return; // closed, or open to someone else now: that open set the box up afresh
     message(a.who, a.text, a.hint);
-    send.disabled = false;
+    idle(true);
     wait.style.display = "none";
   }
+  wipe.onclick = () => {
+    if (!armed) {
+      wipe.textContent = "Clear? Click again";
+      armed = window.setTimeout(disarm, CONFIRM_MS);
+      return;
+    }
+    idle(false);
+    void del<Reply>(clear)
+      .catch((): Reply => ({ error: NO_SERVER }))
+      .then((r) => {
+        if (!live()) return; // as a reply: the box moved on
+        if (r.ok) {
+          byId("chat-msgs").innerHTML = "";
+          cleared();
+        } else message("error", r.error || "(no answer)");
+        idle(true);
+      });
+  };
   send.onclick = () => {
     const text = box.value;
     box.value = "";
@@ -294,13 +340,18 @@ async function flow(live: () => boolean): Promise<void> {
     say("All set. Ask me anything, or start the setup guide.");
     s.history.forEach((m) => message(m.who, m.text));
     if (s.asking && !(await answered(live, s.asking, () => getJSON<ChatSoFar>("/api/advisor/chat")))) return;
-    const go = composer(live, "Ask about the setup", (q) =>
-      post<AdvisorReply>("/api/advisor/chat", { q }).then((r) => ({
-        who: r.answer ? "advisor" : "error",
-        text: r.answer || r.error || "(no answer)",
-      })),
-    );
     const guide = byId("adv-guide");
+    const go = composer(
+      live,
+      "Ask about the setup",
+      (q) =>
+        post<AdvisorReply>("/api/advisor/chat", { q }).then((r) => ({
+          who: r.answer ? "advisor" : "error",
+          text: r.answer || r.error || "(no answer)",
+        })),
+      "/api/advisor/chat",
+      () => (guide.style.display = ""),
+    );
     guide.style.display = byId("chat-msgs").children.length ? "none" : ""; // as the box shows it: answered() drew it again
     guide.onclick = () => void go(GUIDE_Q);
   } catch {
