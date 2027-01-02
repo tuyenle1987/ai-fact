@@ -6,7 +6,7 @@ import { hudReview } from "../hud";
 import { dockWatch, liveLog } from "../logs";
 import { NO_SERVER } from "../sources";
 import { app, save, state } from "../state";
-import type { HandSkill, PlaybookView, PlaybooksOverview, Reply } from "../types";
+import type { Draft, HandSkill, Library, LibraryText, PlaybookView, PlaybooksOverview, Reply } from "../types";
 import { ui } from "../ui";
 import { connectorTools } from "../workflow";
 import { card, closeForm, hideMenu, showForm } from "./frame";
@@ -47,11 +47,90 @@ export async function openPlaybooks(): Promise<void> {
   const idOf = (el: Element): string => (el.closest("[data-id]") as HTMLElement).dataset.id as string;
   const filter = (): void => {
     const q = field("pb-find").value.toLowerCase();
-    lists.querySelectorAll<HTMLElement>(".item").forEach((r) => {
+    lists.querySelectorAll<HTMLElement>(".item:not(.pb-lib-row)").forEach((r) => {
       r.style.display = !q || r.innerText.toLowerCase().includes(q) ? "" : "none";
     });
   };
+  // the library: every playbook in ~/.claude/skills, the best 50 for the box's words, a click shows one's text
+  let lib: Library = { total: 0, items: [] },
+    installed: Draft[] = [],
+    asked = 0,
+    typing = 0;
+  const opened = new Map<string, string>(); // each playbook whose text is open: slug -> what it shows
+  const putText = (r: HTMLElement, text: string): void => {
+    const next = r.nextElementSibling;
+    const pre = next instanceof HTMLPreElement ? next : document.createElement("pre");
+    if (pre !== next) {
+      pre.className = "runlog";
+      pre.style.margin = "0 14px 10px";
+      r.after(pre);
+    }
+    pre.textContent = text; // the person's own text: never HTML
+  };
+  const libRow = (sl: string): HTMLElement | undefined =>
+    [...(maybeId("pb-lib")?.querySelectorAll<HTMLElement>(".pb-lib-row") ?? [])].find((r) => r.dataset.slug === sl);
+  const toggleText = async (sl: string): Promise<void> => {
+    if (opened.delete(sl)) {
+      const pre = libRow(sl)?.nextElementSibling;
+      if (pre instanceof HTMLPreElement) pre.remove(); // a second click folds it away
+      return;
+    }
+    const show = (text: string): void => {
+      opened.set(sl, text);
+      const r = libRow(sl); // the row on the page now: the library may have drawn its rows again meanwhile
+      if (r) putText(r, text);
+    };
+    show("loading…");
+    let text: string;
+    try {
+      const t = await getJSON<LibraryText>("/api/playbooks/library/read?" + query({ slug: sl }));
+      text = typeof t.text === "string" ? t.text : "✕ " + (t.error || "failed");
+    } catch {
+      text = "✕ " + NO_SERVER;
+    }
+    if (opened.has(sl)) show(text); // unless it was folded away meanwhile
+  };
+  const drawLib = (): void => {
+    const el = maybeId("pb-lib");
+    if (!el) return;
+    const rows = lib.items.map((x) => {
+      const disc = installed.find((i) => i.slug === x.slug);
+      return `<div class="item pb-lib-row" data-slug="${esc(x.slug)}"><span style="flex:1;min-width:0">${disc ? `<span class="nm pb-lib-open" style="cursor:pointer;text-decoration:underline">${esc(x.name)}</span> <span class="pill">from discovery</span>` : `<span class="nm">${esc(x.name)}</span>`}<br><span class="meta">${esc((x.description || "").slice(0, 120))}${disc ? ` · used ${disc.uses}× in the last 30 days` : ""}</span></span></div>`;
+    });
+    el.innerHTML = lib.total
+      ? `<div style="font-weight:700;margin:10px 0 4px">Library · ${lib.total} playbook${lib.total === 1 ? "" : "s"}</div><div class="list">${rows.join("") || '<div class="empty">No playbook matches.</div>'}</div>`
+      : "";
+    const empty = maybeId("pb-empty");
+    if (empty) empty.style.display = lib.total ? "none" : "";
+    el.querySelectorAll<HTMLElement>(".pb-lib-row").forEach((r) => {
+      const sl = r.dataset.slug as string;
+      r.onclick = () => void toggleText(sl);
+      const text = opened.get(sl);
+      if (text !== undefined) putText(r, text); // a text open before this drawing stays open
+    });
+    el.querySelectorAll<HTMLElement>(".pb-lib-open").forEach(
+      (e) =>
+        (e.onclick = (ev) => {
+          ev.stopPropagation(); // its discovery page, not its text
+          void openPlaybookView((e.closest(".pb-lib-row") as HTMLElement).dataset.slug as string);
+        }),
+    );
+  };
+  const findLib = async (): Promise<void> => {
+    if (!app.server) return; // a static page: no library to ask
+    const mine = ++asked;
+    let r: Library | undefined;
+    try {
+      r = await getJSON<Library>("/api/playbooks/library?" + query({ q: field("pb-find").value, n: "50" }));
+    } catch {
+      // show the empty library
+    }
+    if (mine !== asked) return; // a later key's answer draws instead
+    lib = r && Array.isArray(r.items) ? r : { total: 0, items: [] };
+    drawLib();
+  };
   const refresh = async (): Promise<void> => {
+    const found = findLib(); // asked for alongside the rest
     let d = EMPTY;
     if (app.server) {
       try {
@@ -60,6 +139,7 @@ export async function openPlaybooks(): Promise<void> {
         // show the empty lists
       }
     }
+    installed = d.installed || [];
     const ld = (d.last || {}).discover,
       lastEl = maybeId("pb-last"),
       sc = maybeId("pb-sched");
@@ -122,22 +202,14 @@ export async function openPlaybooks(): Promise<void> {
             ),
         ) +
         sec(
-          "Installed playbooks",
-          (d.skills || []).map((x) => {
-            const disc = d.installed.find((i) => i.slug === x.slug); // every skill Claude Code loads
-            return row(
-              x.slug,
-              `${disc ? open(x) + ' <span class="pill">from discovery</span>' : `<span class="nm">${esc(x.name)}</span>`}<br><span class="meta">${esc((x.description || "").slice(0, 120))}${disc ? ` · used ${disc.uses}× in the last 30 days` : ""}</span>`,
-            );
-          }),
-        ) +
-        sec(
           "Written by hand",
           (state.skills || []).map(
             (sk) =>
               `<div class="item pb-hand" data-hid="${sk.id}"><span><span class="nm">${esc(sk.name || "Untitled")}</span><br><span class="meta">${esc((sk.desc || "").slice(0, 90))}</span></span></div>`,
           ),
-        ) || `<div class="empty">No playbooks yet.${app.server ? " Click ▶ Discover now." : ""}</div>`;
+        ) || `<div class="empty" id="pb-empty">No playbooks yet.${app.server ? " Click ▶ Discover now." : ""}</div>`;
+    lists.insertAdjacentHTML("afterbegin", '<div id="pb-lib"></div>'); // the library, above the rest
+    drawLib();
     const t = maybeId("pb-title");
     if (t && d.skills) t.textContent = `Playbooks · ${d.skills.length} installed · ${d.drafts.length} drafts`;
     const disc = maybeId<HTMLButtonElement>("pb-disc"),
@@ -172,8 +244,13 @@ export async function openPlaybooks(): Promise<void> {
           hudReview();
         }),
     );
+    await found;
   };
-  byId("pb-find").oninput = filter;
+  byId("pb-find").oninput = () => {
+    filter();
+    clearTimeout(typing);
+    typing = window.setTimeout(() => void findLib(), 250); // the library asks once the typing stops
+  };
   const run = async (sl: string): Promise<void> => {
     const out = byId("pb-log");
     out.innerHTML = "";

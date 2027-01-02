@@ -42,6 +42,8 @@ ENDPOINTS = {
     ("delete", "/api/advisor/chat"),
     ("get", "/api/chat"),  # new: an agent's chat in the chat box
     ("delete", "/api/chat"),
+    ("get", "/api/playbooks/library"),  # new: the playbook library, and one playbook's text
+    ("get", "/api/playbooks/library/read"),
 }
 REFUSED = (403, {"error": "origin not allowed (same-origin only)"})
 POSTS = {  # one body per POST, each of which would write something
@@ -80,9 +82,9 @@ def parse_error(body: bytes) -> str:
     raise AssertionError(f"{body!r} is JSON")
 
 
-def test_the_api_is_the_old_servers_16_endpoints_the_board_the_advisor_and_agent_chats_each_with_its_models() -> None:
+def test_the_api_is_the_old_servers_16_endpoints_the_board_advisor_chats_and_library_each_with_its_models() -> None:
     spec = server.create_app().openapi()
-    assert len(spec["paths"]) == 22
+    assert len(spec["paths"]) == 24
     assert {(method, path) for path, ops in spec["paths"].items() for method in ops} == ENDPOINTS
     for path, ops in spec["paths"].items():
         for method, op in ops.items():

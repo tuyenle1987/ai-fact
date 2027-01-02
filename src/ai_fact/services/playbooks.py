@@ -1,9 +1,11 @@
-"""The Playbooks screen: what discovery and pruning made, whether they are scheduled, and a person's clicks."""
+"""The Playbooks screen: what discovery and pruning made, whether they are scheduled, a person's clicks, and the
+library of every playbook."""
 
+import contextlib
 import subprocess
 from typing import Any
 
-from ai_fact import paths, playbooks
+from ai_fact import library, paths, playbooks
 from ai_fact.services.names import clean_slug
 from ai_fact.services.runs import pipeline_running
 
@@ -31,4 +33,18 @@ def view(slug: str) -> dict[str, Any]:
 
 def act(action: str, ident: str) -> dict[str, Any]:
     """install / discard a draft, add / drop a term, apply / dismiss a proposal."""
-    return playbooks.act(action, ident)
+    done = playbooks.act(action, ident)
+    with contextlib.suppress(Exception):  # the library is a cache: its failure never fails the click
+        library.refresh(force=True)  # what the click wrote or archived is in the library at once
+    return done
+
+
+def search_library(q: str = "", n: str = "50") -> dict[str, Any]:
+    """The library's best n matches for q (n from 1 to 200), and how many playbooks it holds."""
+    items = library.search(q, max(1, min(200, int(n))))
+    return {"total": library.total(), "items": items}
+
+
+def read_library(slug: str) -> dict[str, Any]:
+    """One playbook's SKILL.md. Raises library.NotFound."""
+    return {"slug": clean_slug(slug), "text": library.read(slug)}

@@ -85,6 +85,27 @@ test("a new watcher saves to config.json, installs a plist pinned to this ai-fac
   await expect(page.locator("#exp-log .ll-st")).toHaveText("✓ done — aifact-e2e-watch", { timeout: 30_000 });
 });
 
+test("Playbooks opens on the library: a playbook installed here is found at once by what it is for, and a click shows it", async ({
+  page,
+}) => {
+  await advisorSeen(page);
+  await page.goto("/");
+  await mainHall(page, "skills");
+  await page.click("#sk-new");
+  await page.fill("#sk-name", "Rotate signing keys");
+  await page.fill("#sk-desc", "when a signing key is old or leaked");
+  await page.fill("#sk-body", "1. Make the new key <b>first</b>.");
+  await page.click("#sk-install");
+  await expect(page.locator("#sk-out")).toContainText("installed to ~/.claude/skills/rotate-signing-keys/SKILL.md");
+
+  await page.click("#pop-back");
+  await page.fill("#pb-find", "leaked key");
+  const row = page.locator('.pb-lib-row[data-slug="rotate-signing-keys"]');
+  await expect(row).toContainText("when a signing key is old or leaked");
+  await row.click();
+  await expect(page.locator("#pb-lib pre")).toContainText("1. Make the new key <b>first</b>.");
+});
+
 test("clicking a building opens its line; Play walks the steps and live mode reads the server", async ({ page }) => {
   await advisorSeen(page);
   await page.goto("/");

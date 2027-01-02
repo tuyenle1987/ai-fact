@@ -170,6 +170,16 @@ class PlaybookView(BaseModel):
     moments: list[dict[str, Any]]
 
 
+class Library(BaseModel):
+    total: int = Field(description="how many playbooks the library holds: one per SKILL.md in the skills folder")
+    items: list[Skill] = Field(description="the best matches first; with no words to match, the first by name")
+
+
+class LibraryText(BaseModel):
+    slug: str
+    text: str = Field(description="its SKILL.md as the file holds it")
+
+
 # ---------- memory ----------
 
 

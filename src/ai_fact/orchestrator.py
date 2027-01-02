@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
-from ai_fact import board, claude, memory, paths, playbooks, runner, taskstats
+from ai_fact import board, claude, library, memory, paths, playbooks, runner, taskstats
 from ai_fact.services import runs
 from ai_fact.services.names import clean_slug
 
@@ -126,15 +126,18 @@ def _claude(step: Step, prompt: str, sid: str, create: bool, fork: bool = False)
     )
 
 
-def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post: str = "") -> str:
-    """One agent = one PERSISTENT, GLOBAL claude session (resumed every time it acts,
-    across tasks), warm-started with its recent memory and the rules a person approved from
-    this workflow's meetings. Falls back to a fresh session if a resume fails. `post` is the
-    command that posts to its task's board as this step: the one board command it may run."""
+def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post: str = "", slug: str = "") -> str:
+    """One agent = one PERSISTENT, GLOBAL claude session (resumed every time it acts, across tasks), warm-started
+    with its recent memory, the rules a person approved from this workflow's meetings, and the library's playbooks
+    that fit its step, but for `slug`, the workflow's own. Falls back to a fresh session if a resume fails. `post`
+    is the command that posts to its task's board as this step: the one board command it may run."""
     agent = step.get("name") or "agent"
     pre = ""
     with contextlib.suppress(Exception):
         pre = memory.recent_context(agent, step.get("do", ""))  # preload last 7 days + relevant
+    fits: list[dict[str, str]] = []
+    with contextlib.suppress(Exception):  # the library is a cache: its failure never stops a step
+        fits = library.search(step.get("do", ""), 5, exclude=(slug,))
     prompt = (
         f"You are {agent}. Ticket: {key or '(none)'}.\n\n"
         + (pre or "")
@@ -147,6 +150,13 @@ def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post
         )
         + f"Context handed to you so far:\n{context or '(you are first)'}\n\n"
         + f"Your step: {step.get('do')}\n"
+        + (
+            "Playbooks in your library that may fit this step, best first:\n"
+            + "".join(f"- {x['name']} ({x['slug']}): {x['description'][:150]}\n" for x in fits)
+            + "If one fits, load it with the Skill tool before you start.\n"
+            if fits
+            else ""
+        )
         + (
             "To tell the next agents something (a finding, a must-fix list, a PR link), post it to the task's "
             f'board: {post} "<text>"\n'
@@ -605,7 +615,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
             with keep_going("read the board"):  # read once the agent is free: a person may have posted meanwhile
                 context = board.render([*board.read(slug, key), *lost])
             # cleaned once, here: the reply also reaches the agent's memory and the meeting's prompts
-            out = board.clean(run_step(step, key, context, rules, post=board.post_command(slug, key, n)))
+            out = board.clean(run_step(step, key, context, rules, post=board.post_command(slug, key, n), slug=slug))
         outs[n] = (who, out)
         hist.append((n, who, out))  # every round of a loop, for the meeting
         lost.append(board.entry(who, out, step=n, kind="step"))

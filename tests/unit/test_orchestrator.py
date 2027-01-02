@@ -4,6 +4,7 @@ gates and human steps, and the team meeting. Agents answer in-process unless a t
 import fcntl
 import json
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -13,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from ai_fact import memory, orchestrator
+from ai_fact import memory, orchestrator, paths
 from ai_fact import playbooks as pb
 from tests.conftest import Sandbox, script
 
@@ -382,6 +383,75 @@ def test_rules_that_cannot_be_read_do_not_stop_the_run(
     assert run("fix", "") == 0
     assert "Rules your team learned" not in agents.prompts("dev")[0]
     assert agents.prompts("dev")[0].startswith("You are dev. Ticket: (none).")
+
+
+# ---------- the playbook library in a step's prompt ----------
+
+KEYS: Step = {"who": "a1", "name": "dev", "do": "rotate the signing keys"}
+LIBRARY = "Playbooks in your library that may fit this step, best first:\n"
+LOAD = "If one fits, load it with the Skill tool before you start.\n"
+
+
+def skill(slug: str, description: str) -> None:
+    f = paths.skills_dir() / slug / "SKILL.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f"---\nname: {slug}\ndescription: {description}\n---\n")
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_its_own_workflows(
+    sandbox: Sandbox, agents: Agents
+) -> None:
+    skill("keys", "rotate the signing keys: this workflow's own steps")
+    long = "rotates the signing keys with no downtime. " + "x" * 300
+    skill("rotate-signing-keys", long)
+    for i in range(6):
+        skill(f"audit-{i}", f"checks which signing keys are older than {i} years")
+    skill("cron-fix", "moves a cron job to Airflow")
+    sandbox.spec("keys", {"steps": [KEYS]})
+    assert run("keys") == 0
+    [prompt] = agents.prompts("dev")
+    block = prompt.split("Your step: rotate the signing keys\n", 1)[1]
+    assert block.startswith(LIBRARY)
+    lines = block[len(LIBRARY) :].split(LOAD, 1)[0].splitlines()
+    assert lines[0] == f"- rotate-signing-keys (rotate-signing-keys): {long[:150]}"
+    assert len(lines) == 5
+    assert all(
+        re.fullmatch(r"- (audit-\d) \(\1\): checks which signing keys are older than \d years", ln) for ln in lines[1:]
+    )
+    assert "(keys)" not in prompt
+    assert "cron-fix" not in prompt
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_step_no_library_playbook_fits_gets_no_library_block(sandbox: Sandbox, agents: Agents) -> None:
+    skill("fix-nulls", "fix a null check")
+    sandbox.spec("fix", {"steps": [DEV, REV]})
+    assert run("fix") == 0
+    [dev], [rev] = agents.prompts("dev"), agents.prompts("rev")
+    assert f"Your step: fix it\n{LIBRARY}- fix-nulls (fix-nulls): fix a null check\n{LOAD}To tell the next" in dev
+    assert "Your step: review it\nTo tell the next agents something" in rev
+    assert "Playbooks in your library" not in rev
+    assert "Skill tool" not in rev
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_library_that_breaks_never_stops_a_step(
+    sandbox: Sandbox, agents: Agents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[str] = []
+
+    def broken(q: str, n: int, exclude: Any = ()) -> list[dict[str, str]]:
+        tried.append(q)
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(orchestrator.library, "search", broken)
+    sandbox.spec("fix", {"steps": [DEV]})
+    assert run("fix") == 0
+    assert tried == ["fix it"]
+    [dev] = agents.prompts("dev")
+    assert "Your step: fix it\n" in dev
+    assert "Playbooks in your library" not in dev
 
 
 @pytest.mark.usefixtures("notes")

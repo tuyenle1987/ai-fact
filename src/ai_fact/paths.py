@@ -147,6 +147,11 @@ def db_file() -> Path:
     return Path(v).expanduser() if v else data_dir() / "index.db"
 
 
+def library_db() -> Path:
+    """The playbook library's index of the skills folder (library.py), apart from the memory store."""
+    return data_dir() / "library.db"
+
+
 def embed_model() -> str:
     return os.environ.get(MODEL_ENV) or DEFAULT_MODEL
 

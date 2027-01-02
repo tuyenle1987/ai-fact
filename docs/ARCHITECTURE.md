@@ -17,6 +17,7 @@ src/ai_fact/
   runner.py         runs one watcher or workflow (what launchd calls)
   orchestrator.py   runs a workflow as a team, one claude session per step
   playbooks.py      grows playbooks from real work: discover, prune, team meetings
+  library.py        the playbook library: every SKILL.md in ~/.claude/skills, searchable, in library.db
   memory.py         per-agent memory in SQLite, and `ai-fact memory`
   knowledge.py      the system-wide index, `ai-fact knowledge`
   progress.py       `ai-fact progress`: which step a workflow is on
@@ -60,6 +61,7 @@ logs/advisor.jsonl        the advisor's chat: one message per line
 logs/chats/<agent>.jsonl  an agent's chat in the chat box: one message per line
 playbooks/                what discovery found, drafts, proposals, the archive
 index.db                  agent memory, the system index and finished tasks' numbers ($AI_FACT_DB overrides it)
+library.db                the playbook library's index of ~/.claude/skills: a cache, built again when deleted
 runs.jsonl                one line per finished watcher or workflow run
 bin/ai-fact               what agents run when a prompt says `ai-fact ...`
 ```
@@ -198,7 +200,10 @@ reach is up to the tool's own login, so give each login read access only.
 4. A workflow (`kind: workflow`) with steps starts `ai-fact orchestrate` as a child process.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
    `--resume` after), handed the task's board (below): what the steps before it said and what
-   anyone posted. A review loop repeats up to its cap. A human step stops the run, and the
+   anyone posted. Its prompt also lists the library's 5 best matches for the step's `do` text,
+   leaving out the workflow's own skill (its slug), and says to load one with the Skill tool if
+   it fits; no match means no list, and a library error leaves the list out. A review loop
+   repeats up to its cap. A human step stops the run, and the
    next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too. The cursor
    keeps the workflow's `id`: when another workflow making the same slug was installed since,
    the run stops without resuming and keeps it, until the page runs the task again (which
@@ -328,6 +333,17 @@ changed doc. Claude Code 2.1.267 began that record and added `--system-prompt-sn
 advisor passes the flag only to 2.1.267 or newer, comparing the version number by number (a version
 it cannot read gets it).
 
+The playbook library (`library.py`) keeps `library.db` in the data dir: one row per
+`~/.claude/skills/*/SKILL.md` (slug, name, description, mtime) and an FTS5 table over name and
+description. A refresh stats every file, re-reads only the new or changed ones (by mtime), and
+drops the rows of removed ones. A search refreshes at most once a minute per process; an Install
+that writes a skill's files, and every Playbooks click, force one. `GET /api/playbooks/library?q=&n=`
+gives `{total, items}`: each run of letters and digits in `q`, quoted, any one matching, ranked by
+bm25 with a word in the name weighing as much as 10 in the description, ties by name; a `q` with no
+words lists the first by name. `n` is 50 unless given, 1 to 200. `GET /api/playbooks/library/read?slug=`
+gives one SKILL.md, or a 404 for an unknown slug or one whose SKILL.md resolves outside the skills
+folder, as the runner refuses a skillPath there.
+
 ## The page
 
 `web/` builds with Vite into one self-contained `src/ai_fact/static/index.html` (`npm run build`
@@ -348,7 +364,10 @@ is off while the chat is empty or a question is being answered, and a refusal or
 error with the chat kept. For the advisor it runs the same steps whether it opened by itself or
 from a click on its figure in the city: it opens by itself on load while Claude Code is missing or
 signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
-the server. To work on it, run `npm run dev` in `web/` (a watching build) next to
+the server. Main Hall → Playbooks (`popups/playbooks.ts`) opens on the library: its one filter box
+filters the page's lists at once and asks `/api/playbooks/library` 250 ms after the last key, and a
+click on a library row shows that SKILL.md under it, as text, never HTML. To work on it, run
+`npm run dev` in `web/` (a watching build) next to
 `uv run ai-fact serve`. There is no Vite dev server on purpose: its page would POST from another origin, and the
 server refuses those.
 

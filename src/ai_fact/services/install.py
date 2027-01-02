@@ -4,6 +4,7 @@ Never runs launchctl: loading a launchd job is left to the user, who gets the co
 Nothing here trusts file content enough to execute it.
 """
 
+import contextlib
 import json
 import os
 import shlex
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from ai_fact import claude, paths, playbooks
+from ai_fact import claude, library, paths, playbooks
 from ai_fact.services.names import clean_slug
 
 
@@ -65,7 +66,8 @@ def install(slug: Any, files: Iterable[Any], run: Any) -> dict[str, Any]:
     schedule = None
     targets = [(safe_install_path(f["path"], slug), f.get("content", "")) for f in files]
     skill_dir = (paths.skills_dir() / slug).resolve()
-    if any(skill_dir in p.parents for p, _ in targets) and not playbooks.skill_owned(slug):
+    a_skill = any(skill_dir in p.parents for p, _ in targets)
+    if a_skill and not playbooks.skill_owned(slug):
         return {
             "ok": False,
             "error": f"~/.claude/skills/{slug}/ is a skill made outside this app. "
@@ -78,6 +80,9 @@ def install(slug: Any, files: Iterable[Any], run: Any) -> dict[str, Any]:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
         written.append(str(p))
+    if a_skill:
+        with contextlib.suppress(Exception):  # the library is a cache: its failure never fails the install
+            library.refresh(force=True)  # the playbook is in the library at once
     if run:
         runs = paths.runs_dir()
         runs.mkdir(parents=True, exist_ok=True)

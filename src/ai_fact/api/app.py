@@ -1,4 +1,4 @@
-"""create_app() builds the FastAPI app: the page's 22 endpoints and the page itself. serve() runs it on 127.0.0.1.
+"""create_app() builds the FastAPI app: the page's 24 endpoints and the page itself. serve() runs it on 127.0.0.1.
 
 All file generation happens in the browser: the server writes what the page sends (it only pins a plist's
 ai-fact and drops unsafe tools from a run-spec) and starts the runner, so the JS generators stay the one

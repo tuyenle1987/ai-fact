@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DOCK_KEY, OLD_DOCK_KEY, dockResume } from "../src/logs";
 import { openForm } from "../src/popups/agents";
 import { openExport } from "../src/popups/export";
+import { openPlaybooks } from "../src/popups/playbooks";
 import { openTasks } from "../src/popups/tasks";
 import { openWorkflows } from "../src/popups/workflows";
 import { paintCity } from "../src/screens/city";
@@ -371,5 +372,150 @@ describe("the log in the corner", () => {
     vi.stubGlobal("fetch", replies({ "/api/log": { log: "", running: false } }));
     await dockResume();
     expect(document.getElementById("run-dock")?.style.display).toBe("none");
+  });
+});
+
+describe("the playbook library in Main Hall → Playbooks", () => {
+  const DRAFT = { stuck: "", seen: 1, sessions: 2, pass: 1, total: 1, created: "", status: "installed" };
+  const OVERVIEW = {
+    drafts: [],
+    installed: [{ ...DRAFT, slug: "use-airflow", uses: 3 }],
+    terms: [{ id: "t1", term: "DAG", means: "an Airflow job", stuck: "asked", ids: ["m1"] }],
+    proposals: [],
+    last: {},
+    schedule: {},
+    skills: [{ slug: "use-airflow", name: "use-airflow", description: "trigger the DAG" }],
+    running: false,
+  };
+  const LIB = {
+    total: 3,
+    items: [
+      { slug: "use-airflow", name: "use-airflow", description: "trigger the DAG, not cron" },
+      { slug: "deploy-check", name: "deploy <check>", description: "checks a release <b>safely</b>" },
+    ],
+  };
+  const serveLibrary = (read: unknown = { slug: "deploy-check", text: "" }) => {
+    const fetch = replies({ "/api/playbooks/library/read": read, "/api/playbooks/library": LIB, "/api/playbooks": OVERVIEW });
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  };
+  const asked = (fetch: ReturnType<typeof replies>, path: string) =>
+    fetch.mock.calls.map(([url]) => url).filter((u) => u.startsWith(path + "?"));
+  const row = (slug: string) => document.querySelector<HTMLElement>(`.pb-lib-row[data-slug="${slug}"]`) as HTMLElement;
+  const textUnder = (slug: string) => row(slug).nextElementSibling as HTMLElement; // what a click puts right after the row
+
+  it("opens on it, above the other lists: the best 50 rows, each its name and description, with the discovery pill and link where they apply", async () => {
+    const fetch = serveLibrary();
+    await openPlaybooks();
+    expect(document.getElementById("pb-lists")?.firstElementChild?.id).toBe("pb-lib");
+    expect(document.getElementById("pb-lib")?.textContent).toContain("Library · 3 playbooks");
+    expect(document.getElementById("pb-lists")?.textContent).not.toContain("Installed playbooks");
+    expect(asked(fetch, "/api/playbooks/library")).toEqual(["/api/playbooks/library?q=&n=50"]);
+    expect([...document.querySelectorAll<HTMLElement>(".pb-lib-row")].map((r) => r.dataset.slug)).toEqual(["use-airflow", "deploy-check"]);
+    expect(row("deploy-check").textContent).toContain("deploy <check>");
+    expect(row("deploy-check").textContent).toContain("checks a release <b>safely</b>");
+    expect(row("deploy-check").querySelector("b, check")).toBeNull();
+    expect(row("deploy-check").querySelector(".pill")).toBeNull();
+    expect(row("use-airflow").querySelector(".pill")?.textContent).toBe("from discovery");
+    expect(row("use-airflow").textContent).toContain("used 3× in the last 30 days");
+    expect(document.querySelector('[data-id="t1"]')?.textContent).toContain("DAG means an Airflow job"); // the other lists stay
+  });
+
+  it("the filter box sends what you type to it about 250 ms after the last key, draws its rows, and still filters the other lists", async () => {
+    const fetch = serveLibrary();
+    await openPlaybooks();
+    const innerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText");
+    Object.defineProperty(HTMLElement.prototype, "innerText", { configurable: true, get: function (this: HTMLElement) { return this.textContent; } }); // jsdom has none
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const box = document.getElementById("pb-find") as HTMLInputElement;
+      for (const typed of ["r", "ro", "rotate keys"]) {
+        box.value = typed;
+        box.dispatchEvent(new Event("input"));
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(asked(fetch, "/api/playbooks/library")).toEqual(["/api/playbooks/library?q=&n=50"]);
+      expect((document.querySelector('[data-id="t1"]') as HTMLElement).style.display).toBe("none"); // at once, on the page
+      await vi.advanceTimersByTimeAsync(150);
+      expect(asked(fetch, "/api/playbooks/library")).toEqual(["/api/playbooks/library?q=&n=50", "/api/playbooks/library?q=rotate+keys&n=50"]);
+    } finally {
+      vi.useRealTimers();
+      if (innerText) Object.defineProperty(HTMLElement.prototype, "innerText", innerText);
+      else delete (HTMLElement.prototype as { innerText?: string }).innerText;
+    }
+    await flush();
+    expect(document.querySelectorAll(".pb-lib-row")).toHaveLength(2);
+    expect(row("deploy-check").style.display).toBe(""); // the library's own rows are the server's answer, never hidden here
+  });
+
+  it("a click on a row shows that playbook's text under it, read-only, from the read route: HTML in it stays text", async () => {
+    const text = '---\nname: deploy-check\n---\n<img src=x onerror="alert(1)"> <b>run</b> the checks\n';
+    const fetch = serveLibrary({ slug: "deploy-check", text });
+    await openPlaybooks();
+    row("deploy-check").click();
+    await flush();
+    expect(asked(fetch, "/api/playbooks/library/read")).toEqual(["/api/playbooks/library/read?slug=deploy-check"]);
+    expect(textUnder("deploy-check").tagName).toBe("PRE");
+    expect(textUnder("deploy-check").textContent).toBe(text);
+    expect(textUnder("deploy-check").querySelector("img, b")).toBeNull();
+    expect(textUnder("deploy-check").style.display).not.toBe("none");
+    row("deploy-check").click(); // again: it folds away
+    expect(row("deploy-check").nextElementSibling?.tagName).not.toBe("PRE");
+  });
+
+  const drawAgain = async (): Promise<void> => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      document.getElementById("pb-find")?.dispatchEvent(new Event("input")); // the box is empty: nothing to filter
+      await vi.advanceTimersByTimeAsync(250); // the library answers again, and its rows are drawn again
+    } finally {
+      vi.useRealTimers();
+    }
+    await flush();
+  };
+
+  it("a playbook's text that is open stays open when the library draws its rows again", async () => {
+    const text = "---\nname: deploy-check\n---\nthe steps\n";
+    const fetch = serveLibrary({ slug: "deploy-check", text });
+    await openPlaybooks();
+    row("deploy-check").click();
+    await flush();
+    const before = row("deploy-check");
+    await drawAgain();
+    expect(asked(fetch, "/api/playbooks/library")).toHaveLength(2);
+    expect(row("deploy-check")).not.toBe(before);
+    expect(textUnder("deploy-check").tagName).toBe("PRE");
+    expect(textUnder("deploy-check").textContent).toBe(text);
+  });
+
+  it("a playbook's text that arrives after the rows were drawn again shows under the new row", async () => {
+    const text = "---\nname: deploy-check\n---\nthe steps\n";
+    const fetch = replies({ "/api/playbooks/library/read": { slug: "deploy-check", text }, "/api/playbooks/library": LIB, "/api/playbooks": OVERVIEW });
+    let release = (): void => {};
+    const held = new Promise<void>((ok) => (release = ok));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.startsWith("/api/playbooks/library/read")) await held; // the read answers late
+        return fetch(url);
+      }),
+    );
+    await openPlaybooks();
+    row("deploy-check").click();
+    await flush();
+    expect(textUnder("deploy-check").textContent).toBe("loading…");
+    await drawAgain();
+    expect(textUnder("deploy-check").textContent).toBe("loading…");
+    release();
+    await flush();
+    expect(textUnder("deploy-check").textContent).toBe(text);
+  });
+
+  it("a playbook the read route will not give says why", async () => {
+    serveLibrary({ error: "no playbook deploy-check in the library" });
+    await openPlaybooks();
+    row("deploy-check").click();
+    await flush();
+    expect(textUnder("deploy-check").textContent).toBe("✕ no playbook deploy-check in the library");
   });
 });

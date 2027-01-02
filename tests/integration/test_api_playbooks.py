@@ -1,4 +1,5 @@
-"""Main Hall -> Playbooks: GET /api/playbooks and /api/playbooks/view, and the clicks on POST /api/playbooks/act."""
+"""Main Hall -> Playbooks: GET /api/playbooks and /api/playbooks/view, the clicks on POST /api/playbooks/act, and
+the library: GET /api/playbooks/library and /api/playbooks/library/read."""
 
 import datetime
 import json
@@ -11,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_fact import paths
+from ai_fact import playbooks as pb
 from tests.conftest import HAND_MADE, Sandbox, script
 from tests.integration.api_client import page_client
 
@@ -202,3 +204,98 @@ def test_each_click_is_answered_ok_or_with_its_reason(api: TestClient, body: dic
     assert statuses == {"discard": ("discarded", "open"), "dismiss": ("ready", "dismissed")}.get(
         body.get("action", ""), ("ready", "open")
     )
+
+
+# ---------- GET /api/playbooks/library and /api/playbooks/library/read ----------
+
+
+def skill(slug: str, description: str = "", body: str = "") -> Path:
+    f = paths.skills_dir() / slug / "SKILL.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f"---\nname: {slug}\ndescription: {description}\n---\n{body}\n")
+    return f
+
+
+def library_slugs(api: TestClient, q: str = "") -> list[str]:
+    return [x["slug"] for x in api.get("/api/playbooks/library", params={"q": q}).json()["items"]]
+
+
+def test_the_library_gives_the_best_matches_and_how_many_playbooks_it_holds(api: TestClient) -> None:
+    skill("deploy-check", "checks a release before it goes out")
+    skill("cron-fix", "moves a cron job to Airflow")
+    assert api.get("/api/playbooks/library?q=release").json() == {
+        "total": 2,
+        "items": [
+            {"slug": "deploy-check", "name": "deploy-check", "description": "checks a release before it goes out"}
+        ],
+    }
+    assert api.get("/api/playbooks/library?q=&n=").json()["items"] == [  # blank: the first by name
+        {"slug": "cron-fix", "name": "cron-fix", "description": "moves a cron job to Airflow"},
+        {"slug": "deploy-check", "name": "deploy-check", "description": "checks a release before it goes out"},
+    ]
+
+
+@pytest.mark.parametrize(("n", "rows"), [("", 50), ("0", 1), ("-3", 1), ("7", 7), ("200", 200), ("201", 200)])
+def test_the_library_gives_n_rows_50_unless_asked_and_never_fewer_than_1_or_more_than_200(
+    api: TestClient, n: str, rows: int
+) -> None:
+    for i in range(205):
+        skill(f"s{i:03}", "a skill")
+    r = api.get(f"/api/playbooks/library?n={n}").json()
+    assert (r["total"], len(r["items"])) == (205, rows)
+
+
+def test_reading_a_library_playbook_gives_its_whole_skill_md(api: TestClient) -> None:
+    f = skill("deploy-check", "checks a release", body="1. <b>run</b> the checks")
+    r = api.get("/api/playbooks/library/read?slug=deploy-check")
+    assert (r.status_code, r.json()) == (200, {"slug": "deploy-check", "text": f.read_text()})
+
+
+@pytest.mark.parametrize(
+    ("slug", "why"), [("", "no playbook"), ("nope", "no playbook"), ("linked", "outside"), ("file-linked", "outside")]
+)
+def test_reading_an_unknown_playbook_or_one_outside_the_skills_folder_is_a_404(
+    api: TestClient, tmp_path: Path, slug: str, why: str
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: mine\n---\nnot the library's to show\n")
+    paths.skills_dir().mkdir(parents=True)
+    (paths.skills_dir() / "linked").symlink_to(outside, target_is_directory=True)
+    (paths.skills_dir() / "file-linked").mkdir()
+    (paths.skills_dir() / "file-linked" / "SKILL.md").symlink_to(outside / "SKILL.md")
+    r = api.get("/api/playbooks/library/read", params={"slug": slug})
+    assert r.status_code == 404
+    assert why in r.json()["error"]  # the library's own answer, not the 404 of a path no route takes
+    assert "not the library's to show" not in r.text
+
+
+def test_a_skill_this_app_installs_or_archives_shows_in_the_library_at_once(api: TestClient) -> None:
+    assert library_slugs(api) == []  # searched this minute: the next search does not rescan the folder by itself
+    write("drafts.json", {"use-airflow": DRAFT})
+    draft_skill("use-airflow", f"---\nname: use-airflow\ndescription: trigger the DAG, not cron\n---\n{pb.MARK}\n")
+    assert api.post("/api/playbooks/act", json={"action": "install", "id": "use-airflow"}).json() == {"ok": True}
+    assert library_slugs(api, "DAG") == ["use-airflow"]
+    hand = [{"path": "~/.claude/skills/by-hand/SKILL.md", "content": "---\nname: by-hand\ndescription: mine\n---\n"}]
+    assert api.post("/api/install", json={"slug": "by-hand", "files": hand}).json()["ok"]
+    assert library_slugs(api) == ["by-hand", "use-airflow"]
+    write(
+        "proposals.json",
+        [{"id": "p1", "action": "delete", "targets": ["use-airflow"], "reason": "x", "status": "open"}],
+    )
+    assert api.post("/api/playbooks/act", json={"action": "apply", "id": "p1"}).json() == {"ok": True}
+    assert library_slugs(api) == ["by-hand"]
+
+
+def test_a_library_that_cannot_refresh_never_fails_the_click_that_wrote_the_skill(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    (sandbox.data / "library.db").parent.mkdir(parents=True, exist_ok=True)
+    (sandbox.data / "library.db").write_text("not a database")
+    write("drafts.json", {"use-airflow": DRAFT})
+    draft_skill("use-airflow", "the draft")
+    assert api.post("/api/playbooks/act", json={"action": "install", "id": "use-airflow"}).json() == {"ok": True}
+    hand = [{"path": "~/.claude/skills/by-hand/SKILL.md", "content": "by hand"}]
+    assert api.post("/api/install", json={"slug": "by-hand", "files": hand}).json()["ok"]
+    assert (paths.skills_dir() / "by-hand" / "SKILL.md").read_text() == "by hand"
+    assert api.get("/api/playbooks/library").status_code == 500

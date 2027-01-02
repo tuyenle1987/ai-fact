@@ -188,6 +188,17 @@ export interface PlaybooksOverview {
   running?: boolean;
 }
 
+export interface Library {
+  total: number;
+  items: { slug: string; name: string; description: string }[];
+}
+
+export interface LibraryText {
+  slug?: string;
+  text?: string;
+  error?: string;
+}
+
 export interface PlaybookView {
   error?: string;
   skill: string;

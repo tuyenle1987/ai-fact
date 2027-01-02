@@ -220,6 +220,17 @@ runner also mirrors each playbook's report in. Any agent — or you, via Main Ha
 or `ai-fact knowledge search "<query>"` — searches the whole thing at once (semantic when the
 embedder is on). This is how an agent reuses what the playbooks have indexed.
 
+## Playbook library
+
+Main Hall → Playbooks opens on the **library**: every playbook in `~/.claude/skills`, whoever
+wrote it. Type in the filter box and, a quarter second after the last key, the library shows the
+50 that fit your words best, a word in a playbook's name counting above one in its description.
+Click a playbook to read its `SKILL.md` under it. The box still filters the other lists too.
+
+The index is `library.db` in the data dir, apart from `index.db`, and only a cache of the skills
+folder: delete it and it is built again. It sees a new, changed or removed playbook within a
+minute, and at once when this app installs or archives one.
+
 ## Safety
 
 - The server binds **127.0.0.1 only** and is single-user. It answers only a request
@@ -251,6 +262,11 @@ embedder is on). This is how an agent reuses what the playbooks have indexed.
 to the next, loops the review→fix range up to the cap, and **stops at a human step or a
 gate** (any step reply starting `NEEDS YOU:`). Playbooks stay single-session in
 the runner.
+
+Each step's prompt also names up to 5 playbooks from the library that fit the step, best
+first, one line each (name, folder, the start of its description), never the workflow's own,
+and tells the agent to load one with the Skill tool if it fits. A step that nothing fits gets
+no list, and a library that fails never stops a step.
 
 In the Factory, a building's agents stand at it: an agent works in a building when it runs
 one of its steps. Agents that run no step walk about. Drag a walking agent onto a building
