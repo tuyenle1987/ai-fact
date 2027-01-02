@@ -302,20 +302,23 @@ output discarded (it prints a one-time sign-in link), one at a time, stopped aft
 answers at once; the page polls the status. `POST /api/advisor/chat` is one turn in the advisor's
 own session (`runs/advisor-session.json`, saved only after a turn that answered): `claude -p
 --restricted --strict-mcp-config --tools "" --append-system-prompt-file <runs/advisor-context.md>
---system-prompt-snapshot off`, with a snapshot of the setup (counts and names; never a target,
-note, setting value, login or path) before the question. A blank question or one over 4,000
-characters is a 400 that writes nothing; a second turn while one runs is a 409. While a turn runs,
-its question is `asking` in `GET /api/advisor` and in `GET /api/advisor/chat`, the chat alone, which
-runs no claude, so the page polls it; its answer goes into the chat in one hold of the lock they read
-under, as an agent's does. `DELETE /api/advisor/chat` deletes the chat and `runs/advisor-session.json`,
-so the next turn begins a new session; while a turn runs it is a 409.
+--system-prompt-snapshot off` (that flag only on Claude Code 2.1.267 or newer, below), with a
+snapshot of the setup (counts and names; never a target, note, setting value, login or path) before
+the question. A blank question or one over 4,000 characters is a 400 that writes nothing; a second
+turn while one runs is a 409. While a turn runs, its question is `asking` in `GET /api/advisor` and
+in `GET /api/advisor/chat`, the chat alone, which runs no claude, so the page polls it; its answer
+goes into the chat in one hold of the lock they read under, as an agent's does.
+`DELETE /api/advisor/chat` deletes the chat and `runs/advisor-session.json`, so the next turn begins
+a new session; while a turn runs it is a 409.
 
 On every turn the advisor reads `runs/advisor-context.md`: advisor.md, then the README, then these
 notes, each under a heading, so it can answer how anything in ai-fact works. The wheel carries both
 docs in `ai_fact/docs/`, and a doc an install lacks is left out. The system-prompt snapshot is off
 because by default Claude Code records a conversation's system prompt on its first request and
 sends that record on every resume until the conversation is compacted: a resumed chat would miss a
-changed doc.
+changed doc. Claude Code 2.1.267 began that record and added `--system-prompt-snapshot`, so the
+advisor passes the flag only to 2.1.267 or newer, comparing the version number by number (a version
+it cannot read gets it).
 
 ## The page
 

@@ -8,6 +8,7 @@ Callers keep their own streaming, timeouts and error handling.
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -16,6 +17,15 @@ from pathlib import Path
 from typing import Any
 
 from ai_fact import paths
+
+SNAPSHOT_OFF = (2, 1, 267)  # the first Claude Code with --system-prompt-snapshot
+
+
+def older(version: str | None, than: tuple[int, ...]) -> bool:
+    """Whether a Claude Code version such as "2.1.266" comes before `than`, number by number, so 2.1.99 comes before
+    2.1.267. False for one that does not start with a number: it gets the flags the newest gets."""
+    m = re.match(r"\d+(?:\.\d+)*", version or "")
+    return m is not None and tuple(int(n) for n in m[0].split(".")) < than
 
 
 def safe_tools(tools: Iterable[object]) -> list[str]:
@@ -143,15 +153,16 @@ def usage_argv() -> list[str]:
     ]
 
 
-def advisor_argv(*, prompt: str, context: Path, session_id: str, create: bool) -> list[str]:
+def advisor_argv(*, prompt: str, context: Path, session_id: str, create: bool, version: str | None) -> list[str]:
     """The setup advisor's turn in its one session, made with --session-id the first time, else --resume'd. No tools
-    and no MCP: it tells the person where to click. Its context file goes on every turn, and with the snapshot off
-    a resumed turn reads it as it is now. No --model: the account's default answers, since a new account's plan may
-    not include a model named here."""
+    and no MCP: it tells the person where to click. Its context file goes on every turn, and with the snapshot off a
+    resumed turn reads it as it is now; the flag came in 2.1.267 with the record it turns off: older ones go without.
+    No --model: the account's default answers, since a new account's plan may not include a model named here."""
+    snapshot = [] if older(version, SNAPSHOT_OFF) else ["--system-prompt-snapshot", "off"]
     return [
         paths.claude_bin(),
         *["-p", "--restricted", "--strict-mcp-config", "--tools", ""],
-        *["--append-system-prompt-file", str(context), "--system-prompt-snapshot", "off"],
+        *["--append-system-prompt-file", str(context), *snapshot],
         *["--session-id" if create else "--resume", session_id, prompt],
     ]
 
@@ -297,7 +308,10 @@ def start_login() -> subprocess.Popen[bytes]:
     )
 
 
-def advisor_turn(*, prompt: str, context: Path, session_id: str, create: bool, timeout: float = 180) -> tuple[int, str]:
+def advisor_turn(
+    *, prompt: str, context: Path, session_id: str, create: bool, version: str | None, timeout: float = 180
+) -> tuple[int, str]:
     """The return code and the reply, or on a failure what claude said about it."""
-    r = _run(advisor_argv(prompt=prompt, context=context, session_id=session_id, create=create), timeout)
+    argv = advisor_argv(prompt=prompt, context=context, session_id=session_id, create=create, version=version)
+    r = _run(argv, timeout)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()

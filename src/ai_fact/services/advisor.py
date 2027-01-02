@@ -34,6 +34,7 @@ GUARD = threading.Lock()  # held to read or change ASKING and to add to the chat
 Q_MAX = 4000  # characters in a question
 HISTORY = 50  # messages GET /api/advisor and GET /api/advisor/chat return
 NOT_INSTALLED = "Claude Code is not installed: the advisor next to the Main Hall installs it."
+UNKNOWN_OPTION = "error: unknown option '"  # what Claude Code prints, exiting 1, for an option it does not know
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a colour or cursor code in the installer's output
 
 
@@ -217,15 +218,21 @@ def clear() -> dict[str, bool]:
 
 def _turn(q: str) -> dict[str, Any]:
     """The session is saved only once a turn it began answers, so a failed first turn leaves no id behind."""
-    prompt, context = f"{snapshot()}\n\nThe person says:\n{q}", context_file()
+    version = _version()
+    prompt, context = f"{snapshot(version)}\n\nThe person says:\n{q}", context_file()
     sid = _session()
     create = sid is None
     sid = sid or str(uuid.uuid4())
     try:
-        rc, out = claude.advisor_turn(prompt=prompt, context=context, session_id=sid, create=create)
+        rc, out = claude.advisor_turn(prompt=prompt, context=context, session_id=sid, create=create, version=version)
+        if rc != 0 and UNKNOWN_OPTION in out:  # a new session would not know that option either
+            name = f"Claude Code {version}" if version else "Claude Code"
+            return {"error": f"{name} is too old for the advisor: update it with claude update, then ask again"}
         if rc != 0 and not create:  # its session may be gone (deleted, or made elsewhere): begin a new one
             sid, create = str(uuid.uuid4()), True
-            rc, out = claude.advisor_turn(prompt=prompt, context=context, session_id=sid, create=create)
+            rc, out = claude.advisor_turn(
+                prompt=prompt, context=context, session_id=sid, create=create, version=version
+            )
     except FileNotFoundError:
         return {"error": NOT_INSTALLED}
     except subprocess.TimeoutExpired:
@@ -288,11 +295,10 @@ def context_file() -> Path:
 # ---------- what the advisor is told about this setup ----------
 
 
-def snapshot() -> str:
+def snapshot(version: str | None) -> str:
     """This setup in under 1,500 characters: Claude Code, the saved config's counts, what is installed, the
     connectors with a target by name only, and whether each setting is set. Never a connector's target or note, a
     setting's value, a login, a host, a path or a file's text."""
-    version = _version()
     claude_line = f"{version}, {'signed in' if _logged_in() else 'not signed in'}" if version else "not installed"
     doc = saved.load()
     doc = doc if isinstance(doc, dict) else {}

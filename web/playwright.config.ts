@@ -25,7 +25,9 @@ const claude = script("claude", `exec "${join(venv, "python")}" "${join(root, "t
 script("launchctl", "exit 1"); // nothing is ever loaded
 script("curl", 'echo "blocked: curl $*" >&2; exit 1');
 // the fake claude is installed and signed in: its defaults, whatever this shell has set
-const fakes = ["MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN"].map((k) => `FAKE_CLAUDE_${k}`);
+const fakes = ["MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN", "OPTIONS"].map(
+  (k) => `FAKE_CLAUDE_${k}`,
+);
 for (const k of ["AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", ...fakes, "PORT"]) delete process.env[k];
 
 export default defineConfig({

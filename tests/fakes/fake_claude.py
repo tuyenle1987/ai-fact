@@ -20,6 +20,10 @@ FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH, and ap
 FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd), such as
                    sessions/<id>.jsonl: one line per turn a call saved to that session
 FAKE_CLAUDE_VERSION   what `claude --version` prints (default "2.1.0 (Claude Code)")
+FAKE_CLAUDE_OPTIONS   a JSON object of options and the Claude Code version each came in, such as {"--restricted":
+                      "2.1.248"}: a call with one newer than FAKE_CLAUDE_VERSION is logged, then prints "error:
+                      unknown option '<option>'" on stderr and exits 1, as Claude Code does with an option it does not
+                      know. Unset, it knows every option
 FAKE_CLAUDE_AUTH      what `claude auth status --json` prints (default {"loggedIn": true}), and
 FAKE_CLAUDE_AUTH_EXIT its exit code (default 0); FAKE_CLAUDE_AUTH_SLEEP seconds it takes (default 0).
                       Once a `claude auth login` has signed in, it prints {"loggedIn": true} instead.
@@ -38,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 PLAYBOOK_WORKER = "You are an AI agent doing real work"
+VERSION = "2.1.0 (Claude Code)"  # what --version prints unless FAKE_CLAUDE_VERSION says otherwise
 SIGN_IN_LINK = "https://claude.ai/oauth/authorize?code=FAKE-SIGN-IN-LINK"  # a one-time link: tests check none leaks
 SKILL_MD = "```\n---\nname: whatever\ndescription: Use when shipping a fix\n---\n## Steps\n1. Airflow\n```"
 PLAN = "1. trigger the Airflow DAG"
@@ -67,6 +72,19 @@ def flag(argv: list[str], name: str) -> str | None:
 
 def values(argv: list[str], name: str) -> list[str]:
     return [argv[i + 1] for i, a in enumerate(argv) if a == name and i + 1 < len(argv)]
+
+
+def numbers(version: str) -> tuple[int, ...]:
+    """The numbers a version starts with, to compare them: "2.1.266 (Claude Code)" gives (2, 1, 266)."""
+    m = re.match(r"\d+(?:\.\d+)*", version)
+    return tuple(int(n) for n in m[0].split(".")) if m else ()
+
+
+def unknown_option(argv: list[str]) -> str | None:
+    """The first option in argv that FAKE_CLAUDE_OPTIONS says came after the version this fake reports."""
+    since = json.loads(os.environ.get("FAKE_CLAUDE_OPTIONS") or "{}")
+    mine = numbers(os.environ.get("FAKE_CLAUDE_VERSION", VERSION))
+    return next((a for a in argv if a in since and numbers(since[a]) > mine), None)
 
 
 def bump(counter: str) -> int:
@@ -163,6 +181,10 @@ def main() -> int:
         with open(log, "a") as f:
             rec = {"argv": argv, "stdin": prompt, "cwd": os.getcwd(), "path": os.environ.get("PATH", "")}
             f.write(json.dumps({**rec, "appended": appended}) + "\n")
+    refused = unknown_option(argv)
+    if refused:
+        print(f"error: unknown option '{refused}'", file=sys.stderr)
+        return 1
     if context and appended is None:  # as Claude Code 2.1.358 does, on --session-id and --resume alike
         print(f"Error: Append system prompt file not found: {context}", file=sys.stderr)
         return 1
@@ -175,7 +197,7 @@ def main() -> int:
         print("error: session gone", file=sys.stderr)
         return 1
     if argv == ["--version"]:
-        print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.0 (Claude Code)"))
+        print(os.environ.get("FAKE_CLAUDE_VERSION", VERSION))
         return 0
     if argv[:2] == ["auth", "status"]:
         time.sleep(float(os.environ.get("FAKE_CLAUDE_AUTH_SLEEP", "0")))

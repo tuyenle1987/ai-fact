@@ -158,7 +158,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Sandbox
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("AI_FACT_HOME", str(data))
     monkeypatch.setenv("AI_FACT_CLAUDE", str(box.claude))
-    fakes = ("MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN")
+    fakes = ("MODE", "STATE", "VERSION", "AUTH", "AUTH_EXIT", "AUTH_SLEEP", "LOGIN", "OPTIONS")
     for name in (
         *("AI_FACT_DB", "AI_FACT_MODEL", "AI_FACT_CONTEXT", *[f"FAKE_CLAUDE_{f}" for f in fakes], "PORT"),
         *("FAKE_DECISION", "FAKE_DECIDER_SLEEP", "FAKE_DECIDER_BARRIER"),

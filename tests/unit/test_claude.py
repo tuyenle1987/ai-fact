@@ -94,14 +94,67 @@ def test_the_advisor_has_no_tools_and_reads_its_context_file_as_it_is_now_on_eve
     context = tmp_path / "advisor-context.md"
     flags = [bin_, "-p", "--restricted", "--strict-mcp-config", "--tools", ""]
     flags += ["--append-system-prompt-file", str(context), "--system-prompt-snapshot", "off"]
-    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=True) == [
+    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=True, version="2.1.267") == [
         *flags,
         *["--session-id", "s1", "hi"],
     ]
-    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=False) == [
+    assert claude.advisor_argv(prompt="hi", context=context, session_id="s1", create=False, version="2.1.267") == [
         *flags,
         *["--resume", "s1", "hi"],
     ]
+
+
+@pytest.mark.parametrize(
+    ("version", "off"),
+    [
+        *[("2.1.99", False), ("2.1.266", False), ("2.1.267", True), ("2.1.300", True), ("10.0.0", True)],
+        *[(None, True), ("next", True)],  # one that does not parse keeps the flag, as before
+    ],
+)
+def test_the_snapshot_goes_off_only_on_claude_code_2_1_267_or_newer_compared_number_by_number(
+    tmp_path: Path, version: str | None, off: bool
+) -> None:
+    argv = claude.advisor_argv(prompt="hi", context=tmp_path, session_id="s1", create=False, version=version)
+    assert (argv[-5:-3] == ["--system-prompt-snapshot", "off"]) is off  # as text, 2.1.99 sorts after 2.1.267
+
+
+# Each option the advisor passes and the Claude Code it is known from, by Claude Code's changelog: --restricted and
+# --system-prompt-snapshot from the releases that added them, the rest from the oldest release whose notes already
+# name them, which may be later than the one they came in.
+KNOWN_FROM = {
+    "-p": "0.2.59",  # "Bugfixes for non-interactive mode (-p)"
+    "--resume": "0.2.93",  # 'Resume conversations ... with "claude --continue" and "claude --resume"'
+    "--session-id": "2.0.73",  # "Added support for custom session IDs when forking sessions with `--session-id` ..."
+    "--tools": "2.1.0",  # "Added `--tools` flag support in interactive mode ..."
+    "--append-system-prompt-file": "2.1.69",  # "Improved documentation to clarify that `--append-system-prompt-file`"
+    "--strict-mcp-config": "2.1.143",  # "`/bg` now preserves ... and `--strict-mcp-config`"
+    "--restricted": "2.1.248",  # "Added `--restricted` ..."
+    "--system-prompt-snapshot": "2.1.267",  # "Added `--system-prompt-snapshot off` ..."
+}
+OLDEST = "2.1.248"  # the oldest Claude Code the advisor runs on: it always passes --restricted
+
+
+def numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in version.split("."))
+
+
+def test_every_option_the_advisor_passes_is_known_to_the_claude_code_it_goes_to(tmp_path: Path) -> None:
+    def options(version: str | None) -> set[str]:
+        """Every option the advisor passes that Claude Code, making its session and resuming it."""
+        argvs = [
+            claude.advisor_argv(prompt="hi", context=tmp_path, session_id="s1", create=c, version=version)
+            for c in (True, False)
+        ]
+        return {a for argv in argvs for a in argv[1:] if a.startswith("-")}
+
+    newer = [v for v in KNOWN_FROM.values() if numbers(v) > numbers(OLDEST)]
+    # the oldest it runs on, and the release just before each newer option's (2.1.267 gives 2.1.266)
+    versions = [OLDEST, *(".".join(map(str, (*numbers(v)[:-1], numbers(v)[-1] - 1))) for v in newer)]
+    unknown = options(None).union(*map(options, versions)) - KNOWN_FROM.keys()  # None: a version that does not parse
+    assert not unknown, f"add {sorted(unknown)} to KNOWN_FROM, with the Claude Code version each is known from"
+    for v in versions:
+        too_new = sorted(o for o in options(v) if numbers(KNOWN_FROM[o]) > numbers(v))
+        assert not too_new, f"Claude Code {v} does not know {too_new}: pass each only to a version that does"
 
 
 def test_every_call_runs_in_the_data_dir_with_ai_fact_first_on_path(sandbox: Sandbox) -> None:

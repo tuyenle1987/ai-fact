@@ -20,6 +20,7 @@ from ai_fact import claude, paths
 from ai_fact.services import advisor, chats
 from tests.conftest import Sandbox, script
 from tests.integration.api_client import page_client
+from tests.unit.test_claude import KNOWN_FROM
 
 INSTALLER = ["bash", "-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
 MARKER = "ACCOUNT-EMAIL-MARKER"  # stands for the account's email, org and plan in `claude auth status --json`
@@ -410,7 +411,16 @@ def chat_calls(sandbox: Sandbox) -> list[list[str]]:
     return [c["argv"] for c in sandbox.claude_calls() if "--append-system-prompt-file" in c["argv"]]
 
 
-def test_the_first_turn_makes_the_advisors_session_and_the_next_resumes_it(api: TestClient, sandbox: Sandbox) -> None:
+def claude_code(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    """The fake claude reports this version and, as Claude Code does, refuses an option newer than it."""
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", f"{version} (Claude Code)")
+    monkeypatch.setenv("FAKE_CLAUDE_OPTIONS", json.dumps(KNOWN_FROM))
+
+
+def test_the_first_turn_makes_the_advisors_session_and_the_next_resumes_it(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_code(monkeypatch, "2.1.358")
     first = api.post("/api/advisor/chat", json={"q": GUIDE_Q}).json()
     second = api.post("/api/advisor/chat", json={"q": "done, what next?"}).json()
     one, two = chat_calls(sandbox)
@@ -494,6 +504,45 @@ def test_a_session_that_will_not_resume_is_replaced_by_a_new_one(
     new = json.loads(paths.advisor_session_file().read_text())["id"]
     assert new != old
     assert [a[-3:-1] for a in chat_calls(sandbox)] == [["--session-id", new]]
+
+
+@pytest.mark.parametrize(("version", "off"), [("2.1.266", False), ("2.1.267", True)])
+def test_the_snapshot_goes_off_only_on_a_claude_code_that_has_the_flag(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, version: str, off: bool
+) -> None:
+    claude_code(monkeypatch, version)  # 2.1.267 added --system-prompt-snapshot
+    r = api.post("/api/advisor/chat", json={"q": "hi"})
+    assert "answer" in r.json(), r.text
+    [argv] = chat_calls(sandbox)
+    context = ["--append-system-prompt-file", str(paths.advisor_context())]
+    snapshot = ["--system-prompt-snapshot", "off"] if off else []
+    assert argv[:-3] == ["-p", "--restricted", "--strict-mcp-config", "--tools", "", *context, *snapshot]
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["first-turn", "resumed-turn"])
+def test_a_claude_code_too_old_for_the_advisor_is_told_to_update_and_nothing_is_saved(
+    api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, resumed: bool
+) -> None:
+    f, old = paths.advisor_session_file(), {"id": str(uuid.uuid4())}
+    if resumed:
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps(old))
+    claude_code(monkeypatch, "2.1.247")  # before --restricted, which the advisor always passes
+    r = api.post("/api/advisor/chat", json={"q": "hi"})
+    said = "Claude Code 2.1.247 is too old for the advisor: update it with claude update, then ask again"
+    assert (r.status_code, r.json()) == (200, {"error": said})
+    assert len(chat_calls(sandbox)) == 1, "not asked again in a new session"
+    assert (json.loads(f.read_text()) if f.exists() else None) == (old if resumed else None), "no session saved"
+    assert not paths.advisor_log().exists()
+
+
+def test_a_claude_code_too_old_whose_version_cannot_be_read_is_told_to_update_too(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_code(monkeypatch, "2.1.247")
+    monkeypatch.setattr(advisor, "_version", lambda: None)
+    said = "Claude Code is too old for the advisor: update it with claude update, then ask again"
+    assert api.post("/api/advisor/chat", json={"q": "hi"}).json() == {"error": said}
 
 
 @pytest.mark.parametrize(

@@ -139,7 +139,8 @@ both, so your next question begins a new session.
 On every turn it also reads this README and the architecture notes (`docs/ARCHITECTURE.md`), so
 it can answer how anything in ai-fact works. It runs with Claude Code's system-prompt snapshot off:
 with it on, a resumed chat is sent the docs as its first turn saw them (until the chat is compacted),
-not as they are now.
+not as they are now. Claude Code 2.1.267 added that setting, with the record it turns off, so on an
+older Claude Code the advisor runs without it.
 
 ## How it runs
 
