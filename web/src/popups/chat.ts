@@ -232,7 +232,7 @@ async function flow(live: () => boolean): Promise<void> {
         say("Claude Code is installing…");
         s = await until(live, (x) => !x.installing);
       } else {
-        say("Claude Code is not installed. I'm installing it now with Claude's official installer. This takes about a minute.");
+        say("Claude Code is not installed. I'm installing it now with Claude's official installer. This takes a few minutes.");
         const r = await post<Partial<AdvisorInstall> & AdvisorReply>("/api/advisor/install", {});
         log = r.log || r.error || "";
         // no status: another install was running (a 409), so wait for it

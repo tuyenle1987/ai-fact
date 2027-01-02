@@ -52,7 +52,7 @@ test("a fresh install's whole first run: the advisor, an agent, a factory and a 
     await expect(top).toContainText("Checking this computer…");
     await expect(top).toContainText("Claude Code is not installed. I'm installing it now with Claude's official installer.");
     await shot("installing");
-    await expect(top).toContainText(/✓ Installed Claude Code \S+|✗ The installer failed/, { timeout: 6 * MIN });
+    await expect(top).toContainText(/✓ Installed Claude Code \S+|✗ The installer failed/, { timeout: 16 * MIN });
     await expect(top).toContainText("✓ Installed Claude Code");
   });
 

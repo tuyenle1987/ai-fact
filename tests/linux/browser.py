@@ -375,7 +375,7 @@ def counted(hud, what):
 def installed(tab):
     tab.js(ERRORS)
     done = ("✓ Installed Claude Code ", "✗ The installer failed")  # the advisor began it as the page first opened
-    top = until(lambda: tab.lines("#chat-top"), lambda t: any(x.startswith(done) for x in t), 6 * MIN) or []
+    top = until(lambda: tab.lines("#chat-top"), lambda t: any(x.startswith(done) for x in t), 16 * MIN) or []
     say(
         top[:1] == ["Checking this computer…"]
         and any(x.startswith(LINE) for x in top)

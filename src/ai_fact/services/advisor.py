@@ -22,7 +22,7 @@ from ai_fact.services import state as saved
 
 # Claude Code's official install for macOS and Linux (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
 INSTALLER = ["bash", "-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
-INSTALL_TIMEOUT = 300  # seconds
+INSTALL_TIMEOUT = 900  # seconds: on a Mac it downloads a binary of about 340 MB, which takes minutes on a slow line
 LOGIN_TIMEOUT = 600  # seconds a sign-in waits for the browser before it is stopped
 AUTH_TIMEOUT = 15  # seconds for `claude auth status`
 INSTALLING = threading.Lock()  # held while the installer runs: one install at a time

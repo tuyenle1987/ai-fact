@@ -136,7 +136,7 @@ describe("the steps", () => {
     await settle();
     expect(lines()).toEqual([
       "Checking this computer…",
-      "Claude Code is not installed. I'm installing it now with Claude's official installer. This takes about a minute.",
+      "Claude Code is not installed. I'm installing it now with Claude's official installer. This takes a few minutes.",
       "✓ Installed Claude Code 2.1.358",
       "I need you for one step: sign in to your Claude account. I'm opening Claude's sign-in page in your browser.",
     ]);
