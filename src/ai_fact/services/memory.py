@@ -13,7 +13,7 @@ from typing import Any
 
 from ai_fact import claude, memory, orchestrator, paths
 from ai_fact.services import chats
-from ai_fact.services.names import clean_slug
+from ai_fact.services.names import clean_slug, page_slug
 
 SYSTEM = "__system__"  # the system-wide index's scope in the memory table
 HISTORY = 50  # messages of an agent's chat GET /api/chat returns
@@ -84,7 +84,7 @@ def _answer(agent: str, q: str, log: Path) -> dict[str, Any]:
     rec = memory.recall(agent, q, k=8)
     mem_txt = "\n".join(f"- [{r['at']}] {r['text']}" for r in rec.get("results", [])) or "(no memory yet)"
     persona = ""
-    af = paths.agents_dir() / f"{clean_slug(agent)}.md"
+    af = paths.agents_dir() / f"{page_slug(agent)}.md"
     if af.exists():
         persona = af.read_text()
     prompt = (

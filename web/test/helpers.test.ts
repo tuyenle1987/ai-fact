@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { diffHtml, esc, slug, ticketKey } from "../src/helpers";
 import { effortFor, effortOpts, modelLine } from "../src/models";
+import slugCases from "../../tests/slug_cases.json";
 
 describe("helpers", () => {
   it("esc makes text safe in markup and in attribute values", () => {
@@ -12,6 +13,10 @@ describe("helpers", () => {
     expect(slug("  Tackle a Bug -- Ticket! ")).toBe("tackle-a-bug-ticket");
     expect(slug("")).toBe("item");
     expect(slug("!!!")).toBe("item");
+  });
+
+  it("slug gives each name in tests/slug_cases.json the slug there, as the server's page_slug must too", () => {
+    expect(Object.fromEntries(Object.keys(slugCases).map((name) => [name, slug(name)] as const))).toEqual(slugCases);
   });
 
   it("ticketKey finds the first ticket key, digits in the project too", () => {

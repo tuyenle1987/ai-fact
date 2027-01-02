@@ -137,6 +137,19 @@ def test_an_agent_reasons_from_its_persona_and_its_memory(api: TestClient, sandb
     assert asked("dev") == [f"Q: what about the null check? — A(reasoned): {answer}"]
 
 
+def test_an_agent_whose_name_has_a_space_reasons_from_the_persona_the_page_installed(
+    api: TestClient, sandbox: Sandbox
+) -> None:
+    paths.agents_dir().mkdir(parents=True)
+    (paths.agents_dir() / "code-reviewer.md").write_text("You review code.")  # the page's slug() of the name
+    r = api.post("/api/reason", json={"agent": "Code Reviewer", "q": "what did you review?"})
+
+    [call] = sandbox.claude_calls()
+    prompt = call["argv"][-1]
+    assert prompt.startswith("You review code.\n\nThis is your memory of what you have done and been asked:\n")
+    assert r.json()["mode"] == "memory"
+
+
 def test_an_agent_with_a_session_answers_from_a_copy_of_it(api: TestClient, sandbox: Sandbox) -> None:
     sessions(sandbox, {"dev": "s1"})
     memory.remember("dev", "fixed the null check", {}, kind="output")

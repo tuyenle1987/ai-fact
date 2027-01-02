@@ -19,6 +19,7 @@ from typing import Any
 from ai_fact import board, claude, paths, playbooks
 from ai_fact.services import chats
 from ai_fact.services import state as saved
+from ai_fact.services.names import page_slug
 
 # Claude Code's official install for macOS and Linux (code.claude.com/docs/en/setup). Nothing the page sends reaches it.
 INSTALLER = ["bash", "-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
@@ -270,10 +271,10 @@ def snapshot() -> str:
     doc = saved.load()
     doc = doc if isinstance(doc, dict) else {}
     watchers, hand, tasks, conns = (_records(doc, k) for k in ("playbooks", "skills", "tasks", "connectors"))
-    installed_watchers = [w.get("name") for w in watchers if _exists(paths.run_spec(_slug(w.get("name"))))]
+    installed_watchers = [w.get("name") for w in watchers if _exists(paths.run_spec(page_slug(w.get("name"))))]
     drafts = playbooks.load("drafts.json", {})  # what discovery drafted; a person installs them in Playbooks
     found = [s for s, d in (drafts.items() if isinstance(drafts, dict) else []) if _installed(d)]
-    found += [k.get("name") for k in hand if _exists(paths.skills_dir() / _slug(k.get("name")) / "SKILL.md")]
+    found += [k.get("name") for k in hand if _exists(paths.skills_dir() / page_slug(k.get("name")) / "SKILL.md")]
     ready = [c.get("name") or c.get("type") for c in conns if _one_line(c.get("target"), 200)]
     states = collections.Counter(_one_line(t.get("status"), 20) or "no status" for t in tasks)
     saved_note = "" if paths.config_file().exists() else " (nothing saved yet: the starter examples)"
@@ -315,11 +316,6 @@ def _records(doc: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """doc[key]'s objects: a hand-edited config may hold anything there."""
     v = doc.get(key)
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
-
-
-def _slug(name: Any) -> str:
-    """The page's slug() of a name, which its Install writes the files and run-spec under."""
-    return re.sub(r"[^a-z0-9]+", "-", (name if isinstance(name, str) and name else "item").lower()).strip("-") or "item"
 
 
 def _one_line(x: Any, n: int) -> str:
