@@ -252,6 +252,27 @@ def test_reading_a_library_playbook_gives_its_whole_skill_md(api: TestClient) ->
 
 
 @pytest.mark.parametrize(
+    ("folder", "plain"),
+    [
+        ("Pdf_Tools", "pdftools"),
+        ("my.dotted", "mydotted"),
+        ("two words", "twowords"),
+        ("Upper-Case", "upper-case"),
+        ("café-notes", "caf-notes"),
+    ],
+)
+def test_reading_the_slug_the_library_lists_gives_that_playbook_whatever_its_folder_is_named(
+    api: TestClient, folder: str, plain: str
+) -> None:
+    f = skill(folder, "fills and merges pdf forms")
+    if not (paths.skills_dir() / plain).exists():  # on a case-insensitive disk, upper-case is Upper-Case
+        skill(plain, "another playbook")
+    assert library_slugs(api, "merges") == [folder]
+    r = api.get("/api/playbooks/library/read", params={"slug": folder})
+    assert (r.status_code, r.json()) == (200, {"slug": folder, "text": f.read_text()})
+
+
+@pytest.mark.parametrize(
     ("slug", "why"), [("", "no playbook"), ("nope", "no playbook"), ("linked", "outside"), ("file-linked", "outside")]
 )
 def test_reading_an_unknown_playbook_or_one_outside_the_skills_folder_is_a_404(

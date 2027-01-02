@@ -356,8 +356,9 @@ that writes a skill's files, and every Playbooks click, force one. `GET /api/pla
 gives `{total, items}`: each run of letters and digits in `q`, quoted, any one matching, ranked by
 bm25 with a word in the name weighing as much as 10 in the description, ties by name; a `q` with no
 words lists the first by name. `n` is 50 unless given, 1 to 200. `GET /api/playbooks/library/read?slug=`
-gives one SKILL.md, or a 404 for an unknown slug or one whose SKILL.md resolves outside the skills
-folder, as the runner refuses a skillPath there.
+gives one SKILL.md by the slug the library lists, its folder's name as it is, as
+`ai-fact playbooks read <slug>` takes it too, or a 404 for an unknown slug or one whose SKILL.md
+resolves outside the skills folder, as the runner refuses a skillPath there.
 
 ## The page
 

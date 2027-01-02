@@ -74,10 +74,32 @@ def test_read_prints_a_library_playbooks_skill_md() -> None:
 
 
 @pytest.mark.parametrize(
+    ("folder", "plain"),
+    [
+        ("Pdf_Tools", "pdftools"),
+        ("my.dotted", "mydotted"),
+        ("two words", "twowords"),
+        ("Upper-Case", "upper-case"),
+        ("café-notes", "caf-notes"),
+    ],
+)
+def test_read_prints_the_playbook_of_the_slug_the_library_lists_whatever_its_folder_is_named(
+    folder: str, plain: str
+) -> None:
+    f = skill(folder)
+    if not (paths.skills_dir() / plain).exists():  # on a case-insensitive disk, upper-case is Upper-Case
+        skill(plain)
+    r = ai_fact("playbooks", "read", folder)
+    assert (r.returncode, r.stdout, r.stderr) == (0, f.read_text(), "")
+
+
+@pytest.mark.parametrize(
     ("slug", "said"),
     [
         ("nope", "no playbook nope in the library"),
         ("linked", "refusing linked: its SKILL.md is outside the skills folder"),
+        ("two words", "no playbook two words in the library"),  # the slug as given
+        ("no\nsuch", "no playbook 'no\\nsuch' in the library"),  # still one line
     ],
 )
 def test_read_of_an_unknown_playbook_or_one_outside_the_skills_folder_says_so_in_one_line_and_exits_1(

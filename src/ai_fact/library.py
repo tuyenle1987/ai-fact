@@ -11,7 +11,6 @@ import time
 from collections.abc import Iterable
 
 from ai_fact import paths, playbooks
-from ai_fact.services.names import clean_slug
 
 EVERY = 60.0  # seconds: an unforced refresh (search, total) rescans at most this often in one process
 _refreshed: dict[tuple[str, str], float] = {}  # (library.db, skills folder) -> when refresh() last ran on them
@@ -100,11 +99,14 @@ def total() -> int:
 
 
 def read(slug: str) -> str:
-    """A playbook's SKILL.md as the file holds it. Refused, as the runner refuses a skillPath, when it resolves
-    outside the skills folder: a link there may point anywhere."""
-    s = clean_slug(slug)
+    """A playbook's SKILL.md as the file holds it, by the slug the library lists: its folder's name as it is.
+    Refused, as the runner refuses a skillPath, when it resolves outside the skills folder: a link there may point
+    anywhere."""
+    s = slug if slug.isprintable() else repr(slug)  # as an error shows it: one line, whatever the slug holds
+    if slug in ("", ".", "..") or "/" in slug or "\0" in slug:  # one folder's name, never a path
+        raise NotFound(f"no playbook {s} in the library")
     root = paths.skills_dir().resolve()
-    f = (root / s / "SKILL.md").resolve()
+    f = (root / slug / "SKILL.md").resolve()
     try:
         f.relative_to(root)
     except ValueError:

@@ -46,5 +46,5 @@ def search_library(q: str = "", n: str = "50") -> dict[str, Any]:
 
 
 def read_library(slug: str) -> dict[str, Any]:
-    """One playbook's SKILL.md. Raises library.NotFound."""
-    return {"slug": clean_slug(slug), "text": library.read(slug)}
+    """One playbook's SKILL.md, by the slug the library lists. Raises library.NotFound."""
+    return {"slug": slug, "text": library.read(slug)}

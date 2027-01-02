@@ -419,6 +419,21 @@ def test_a_step_shown_library_playbooks_may_run_the_command_that_reads_one_and_a
 
 
 @pytest.mark.usefixtures("notes")
+def test_the_slug_a_steps_prompt_names_reads_that_playbook_with_the_command_the_prompt_gives(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    skill("Pdf_Tools", "fills and merges pdf forms")
+    skill("pdftools", "another playbook")
+    sandbox.spec("forms", {"steps": [{"who": "a1", "name": "dev", "do": "fill the pdf form"}]})
+    assert run("forms") == 0
+    [prompt] = agents.prompts("dev")
+    [slug] = re.findall(r"^- Pdf_Tools \((.+)\): fills and merges pdf forms$", prompt, re.M)
+    capsys.readouterr()  # what the run printed
+    pb.main(["read", slug])
+    assert capsys.readouterr().out == (paths.skills_dir() / "Pdf_Tools" / "SKILL.md").read_text()
+
+
+@pytest.mark.usefixtures("notes")
 def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_its_own_workflows(
     sandbox: Sandbox, agents: Agents
 ) -> None:

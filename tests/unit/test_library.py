@@ -194,7 +194,25 @@ def test_exclude_leaves_a_slug_out_and_the_rest_still_fill_n() -> None:
 def test_read_gives_a_playbooks_skill_md_as_the_file_holds_it() -> None:
     f = skill("deploy-check", description="checks a release", body="1. <b>run</b> the checks")
     assert library.read("deploy-check") == f.read_text()
-    assert library.read("Deploy-Check") == f.read_text()  # a slug is cleaned as every other one the page sends
+
+
+# folder names with a character outside lowercase a-z, 0-9 and '-', each with that name lowercased and without it
+ODD = [
+    ("Pdf_Tools", "pdftools"),
+    ("my.dotted", "mydotted"),
+    ("two words", "twowords"),
+    ("Upper-Case", "upper-case"),
+    ("café-notes", "caf-notes"),
+]
+
+
+@pytest.mark.parametrize(("folder", "plain"), ODD)
+def test_the_slug_the_library_lists_reads_that_playbook_whatever_its_folder_is_named(folder: str, plain: str) -> None:
+    f = skill(folder, description="fills and merges pdf forms")
+    if not (paths.skills_dir() / plain).exists():  # on a case-insensitive disk, upper-case is Upper-Case
+        skill(plain, description="another playbook")
+    assert slugs("merges") == [folder]
+    assert library.read(folder) == f.read_text()
 
 
 def test_a_link_to_another_playbook_inside_the_folder_is_read() -> None:
@@ -218,8 +236,9 @@ def test_read_refuses_a_playbook_whose_skill_md_is_outside_the_skills_folder(tmp
         library.read("linked")
 
 
-@pytest.mark.parametrize("slug", ["nope", "", "../nope", "a/../../b"])
+@pytest.mark.parametrize("slug", ["nope", "", "../nope", "a/../../b", ".", "..", "fine\x00"])
 def test_read_of_an_unknown_slug_is_not_found(slug: str) -> None:
     skill("fine")
+    (paths.skills_dir() / "SKILL.md").write_text("the skills folder's own file, no playbook's\n")
     with pytest.raises(library.NotFound, match="no playbook"):
         library.read(slug)
