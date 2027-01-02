@@ -338,11 +338,22 @@ def test_each_agent_keeps_its_own_chat_and_one_named_advisor_never_mixes_with_th
     assert logs == ["advisor.jsonl", "chats/advisor.jsonl", "chats/dev.jsonl"]
 
 
+def test_agents_whose_names_clean_alike_keep_their_own_chats(api: TestClient, sandbox: Sandbox) -> None:
+    for one, other in [("開発", "テスト"), ("Dev Ops", "devops"), ("QA_bot", "qabot")]:
+        first = api.post("/api/reason", json={"agent": one, "q": "what did you find?"}).json()["answer"]
+        second = api.post("/api/reason", json={"agent": other, "q": "and you?"}).json()["answer"]
+        assert chat_sent(sandbox) is None, f"{other}'s question goes without {one}'s chat"
+        assert chat(api, one) == [("you", "what did you find?"), (one, first)]
+        assert chat(api, other) == [("you", "and you?"), (other, second)]
+    assert chat(api, "研究员") == [], "nor does a name never asked read any of theirs"
+    assert len(list((paths.logs_dir() / "chats").glob("*.jsonl"))) == 6
+
+
 @pytest.mark.parametrize(
     "query", ["", "?agent=", "?agent=%20", "?agent=ghost"], ids=["none", "blank", "space", "unknown"]
 )
 def test_a_blank_or_unknown_agent_has_an_empty_chat(api: TestClient, query: str) -> None:
-    saved_chat("item", ["hi", "hello"])  # the file a name that cleans to nothing would read
+    saved_chat("item", ["hi", "hello"])  # agent item's chat: a blank name, which cleans to item, does not read it
     r = api.get("/api/chat" + query)
     assert (r.status_code, r.json()) == (200, {"agent": "ghost" if "ghost" in query else "", "history": []})
 
@@ -380,9 +391,9 @@ def test_a_second_question_to_an_agent_still_answering_is_a_409_that_asks_nothin
     t.start()
     try:
         assert asked.wait(10), "the first question is being answered"
-        r = api.post("/api/reason", json={"agent": "Dev", "q": "two"})  # a name that cleans to the same chat
-        assert (r.status_code, r.json()) == (409, {"error": "Dev is still answering the last question"})
-        assert "answer" in api.post("/api/reason", json={"agent": "ops", "q": "three"}).json(), "others still answer"
+        r = api.post("/api/reason", json={"agent": "dev", "q": "two"})
+        assert (r.status_code, r.json()) == (409, {"error": "dev is still answering the last question"})
+        assert "answer" in api.post("/api/reason", json={"agent": "Dev", "q": "three"}).json(), "others still answer"
     finally:
         go.set()
         t.join(timeout=20)

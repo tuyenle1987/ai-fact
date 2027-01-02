@@ -254,10 +254,12 @@ MCP servers (`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no a
 running in that session goes on and the question does not wait for it. With no session yet, or when
 the copy fails or times out, the agent answers from its persona and recalled memory instead; the
 reply's `mode` (`session` or `memory`) says which, and the chat shows it. Each agent keeps its chat in
-`logs/chats/<agent>.jsonl`, the name lowercased with only a-z, 0-9 and `-` kept, so `Dev` and `dev`
-share one (`GET /api/chat?agent=` returns its last 50 messages): a real answer goes in with its
-question, each question goes in either mode with the last 10 messages (at most 8000 characters, the
-oldest dropped first), and a second question while the agent still answers is a 409.
+`logs/chats/<agent>.jsonl`, the name lowercased with only a-z, 0-9 and `-` kept (`item` if nothing
+is left) and, when that is not the name itself, `_` and a hash of the name after it, so `Dev` and
+`dev`, or two names with no a-z or 0-9, never share one (`GET /api/chat?agent=` returns its last 50
+messages): a real answer goes in with its question, each question goes in either mode with the last
+10 messages (at most 8000 characters, the oldest dropped first), and a second question while the
+agent still answers is a 409.
 
 ## The server
 

@@ -5,6 +5,7 @@ Numbers arrive as the query string's text and are converted here, as the old han
 """
 
 import contextlib
+import hashlib
 import subprocess
 import threading
 from pathlib import Path
@@ -18,7 +19,7 @@ SYSTEM = "__system__"  # the system-wide index's scope in the memory table
 HISTORY = 50  # messages of an agent's chat GET /api/chat returns
 RECENT = 10  # messages of its chat that go with its next question
 RECENT_MAX = 8000  # characters those may take
-ANSWERING: set[str] = set()  # the chat files (slugs) with a question being answered: one at a time, as the advisor's
+ANSWERING: set[str] = set()  # the chat files (keys) with a question being answered: one at a time, as the advisor's
 GUARD = threading.Lock()  # held to read or change ANSWERING
 
 
@@ -37,10 +38,19 @@ def ask(agent: str, query: str = "", k: str = "6", since: str | None = None) -> 
     return res
 
 
+def _chat_key(agent: str) -> str:
+    """An agent's chat file name: its slug, and when that is not the name itself, a '_' (no slug has one) and a hash
+    of the name. Its memory and session go by the exact name too, so Dev and dev, or two names with no a-z or 0-9,
+    never share a chat."""
+    slug = clean_slug(agent)
+    digest = hashlib.sha256(agent.encode(errors="surrogatepass")).hexdigest()
+    return slug if slug == agent else f"{slug}_{digest[:12]}"
+
+
 def chat(agent: str) -> dict[str, Any]:
     """An agent's chat in the chat box: its last HISTORY messages, oldest first. A blank agent has none."""
     agent = agent.strip()
-    return {"agent": agent, "history": chats.read(paths.chat_log(clean_slug(agent)), HISTORY) if agent else []}
+    return {"agent": agent, "history": chats.read(paths.chat_log(_chat_key(agent)), HISTORY) if agent else []}
 
 
 def reason(agent: str | None, q: str | None) -> dict[str, Any]:
@@ -51,16 +61,16 @@ def reason(agent: str | None, q: str | None) -> dict[str, Any]:
     q = (q or "").strip()
     if not agent or not q:
         return {"error": "agent and question required"}
-    slug = clean_slug(agent)  # names that clean alike share one chat file, so they wait for each other too
+    key = _chat_key(agent)
     with GUARD:
-        if slug in ANSWERING:
+        if key in ANSWERING:
             raise Busy(f"{agent} is still answering the last question")
-        ANSWERING.add(slug)
+        ANSWERING.add(key)
     try:
-        return _answer(agent, q, paths.chat_log(slug))
+        return _answer(agent, q, paths.chat_log(key))
     finally:
         with GUARD:
-            ANSWERING.discard(slug)
+            ANSWERING.discard(key)
 
 
 def _answer(agent: str, q: str, log: Path) -> dict[str, Any]:
