@@ -213,6 +213,7 @@ class ReasonAnswer(BaseModel):
 class AgentChat(BaseModel):
     agent: str
     history: list[ChatLine] = Field(description="its chat's last 50 messages, oldest first")
+    asking: str | None = Field(description="the question it is answering now, not yet in history; null when none")
 
 
 # ---------- this machine ----------
@@ -249,6 +250,14 @@ class AdvisorStatus(BaseModel):
     installing: bool = Field(description="Claude Code's installer is running")
     signingIn: bool = Field(description="`claude auth login` is running")
     history: list[ChatLine] = Field(description="the chat's last 50 messages, oldest first")
+    asking: str | None = Field(description="the question a turn is answering now, not yet in history; null when none")
+
+
+class AdvisorChat(BaseModel):
+    """The chat alone, with no claude run: what the page polls while a turn runs."""
+
+    history: list[ChatLine] = Field(description="the chat's last 50 messages, oldest first")
+    asking: str | None = Field(description="the question a turn is answering now, not yet in history; null when none")
 
 
 class AdvisorInstall(BaseModel):

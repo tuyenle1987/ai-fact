@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ai_fact import claude, memory, orchestrator, paths
+from ai_fact import board, claude, memory, orchestrator, paths
 from ai_fact.services import chats
 from ai_fact.services.names import clean_slug, page_slug
 
@@ -19,8 +19,8 @@ SYSTEM = "__system__"  # the system-wide index's scope in the memory table
 HISTORY = 50  # messages of an agent's chat GET /api/chat returns
 RECENT = 10  # messages of its chat that go with its next question
 RECENT_MAX = 8000  # characters those may take
-ANSWERING: set[str] = set()  # the chat files (keys) with a question being answered: one at a time, as the advisor's
-GUARD = threading.Lock()  # held to read or change ANSWERING
+ASKING: dict[str, str] = {}  # each chat (key) with a question being answered, to that question: one at a time each
+GUARD = threading.Lock()  # held to read or change ASKING and to add to a chat, so no read sees a question in both
 
 
 class Busy(Exception):
@@ -48,9 +48,14 @@ def _chat_key(agent: str) -> str:
 
 
 def chat(agent: str) -> dict[str, Any]:
-    """An agent's chat in the chat box: its last HISTORY messages, oldest first. A blank agent has none."""
+    """An agent's chat in the chat box: its last HISTORY messages, oldest first, and the question it is answering
+    now (asking, cleaned as the messages are; None when none). A blank agent has none."""
     agent = agent.strip()
-    return {"agent": agent, "history": chats.read(paths.chat_log(_chat_key(agent)), HISTORY) if agent else []}
+    if not agent:
+        return {"agent": agent, "history": [], "asking": None}
+    key = _chat_key(agent)
+    with GUARD:
+        return {"agent": agent, "history": chats.read(paths.chat_log(key), HISTORY), "asking": ASKING.get(key)}
 
 
 def reason(agent: str | None, q: str | None) -> dict[str, Any]:
@@ -62,25 +67,30 @@ def reason(agent: str | None, q: str | None) -> dict[str, Any]:
     if not agent or not q:
         return {"error": "agent and question required"}
     key = _chat_key(agent)
+    log = paths.chat_log(key)
     with GUARD:
-        if key in ANSWERING:
+        if key in ASKING:
             raise Busy(f"{agent} is still answering the last question")
-        ANSWERING.add(key)
+        ASKING[key] = board.clean(q)
+    said: list[tuple[str, str]] = []
     try:
-        return _answer(agent, q, paths.chat_log(key))
+        reply, said = _answer(agent, q, log)
+        return reply
     finally:
-        with GUARD:
-            ANSWERING.discard(key)
+        with GUARD:  # in one hold: no read sees the question both asked and in the chat
+            del ASKING[key]
+            if said:
+                chats.append(log, said)
 
 
-def _answer(agent: str, q: str, log: Path) -> dict[str, Any]:
+def _answer(agent: str, q: str, log: Path) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """The reply, and what goes into the chat: the question and a real answer, or nothing."""
     so_far = _recent(log)
     side = orchestrator.side_question(agent, q, so_far)
     if side is not None:
-        chats.append(log, [("you", q), (agent, side)])
         with contextlib.suppress(Exception):
             memory.remember(agent, f"Q: {q} — A(reasoned): {side[:300]}", {}, kind="qa")
-        return {"agent": agent, "answer": side, "used": 0, "mode": "session"}
+        return {"agent": agent, "answer": side, "used": 0, "mode": "session"}, [("you", q), (agent, side)]
     rec = memory.recall(agent, q, k=8)
     mem_txt = "\n".join(f"- [{r['at']}] {r['text']}" for r in rec.get("results", [])) or "(no memory yet)"
     persona = ""
@@ -101,11 +111,10 @@ def _answer(agent: str, q: str, log: Path) -> dict[str, Any]:
         ans = "claude CLI not found — install Claude Code to let the agent reason."
     except subprocess.TimeoutExpired:
         ans = "(the agent took too long)"
-    if real:
-        chats.append(log, [("you", q), (agent, ans)])
     with contextlib.suppress(Exception):
         memory.remember(agent, f"Q: {q} — A(reasoned): {ans[:300]}", {}, kind="qa")
-    return {"agent": agent, "answer": ans, "used": len(rec.get("results", [])), "mode": "memory"}
+    reply = {"agent": agent, "answer": ans, "used": len(rec.get("results", [])), "mode": "memory"}
+    return reply, ([("you", q), (agent, ans)] if real else [])
 
 
 def _recent(log: Path) -> str:

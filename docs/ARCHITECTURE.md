@@ -258,9 +258,10 @@ reply's `mode` (`session` or `memory`) says which, and the chat shows it. Each a
 `logs/chats/<agent>.jsonl`, the name lowercased with only a-z, 0-9 and `-` kept (`item` if nothing
 is left) and, when that is not the name itself, `_` and a hash of the name after it, so `Dev` and
 `dev`, or two names with no a-z or 0-9, never share one (`GET /api/chat?agent=` returns its last 50
-messages): a real answer goes in with its question, each question goes in either mode with the last
-10 messages (at most 8000 characters, the oldest dropped first), and a second question while the
-agent still answers is a 409.
+messages, and as `asking` the question it is answering now): a real answer goes in with its question,
+in one hold of the lock that read takes, as `asking` ends, so no read finds the question in both; each
+question goes in either mode with the last 10 messages (at most 8000 characters, the oldest dropped
+first), and a second question while the agent still answers is a 409.
 
 ## The server
 
@@ -299,7 +300,10 @@ own session (`runs/advisor-session.json`, saved only after a turn that answered)
 --restricted --strict-mcp-config --tools "" --append-system-prompt-file <runs/advisor-context.md>
 --system-prompt-snapshot off`, with a snapshot of the setup (counts and names; never a target,
 note, setting value, login or path) before the question. A blank question or one over 4,000
-characters is a 400 that writes nothing; a second turn while one runs is a 409.
+characters is a 400 that writes nothing; a second turn while one runs is a 409. While a turn runs,
+its question is `asking` in `GET /api/advisor` and in `GET /api/advisor/chat`, the chat alone, which
+runs no claude, so the page polls it; its answer goes into the chat in one hold of the lock they read
+under, as an agent's does.
 
 On every turn the advisor reads `runs/advisor-context.md`: advisor.md, then the README, then these
 notes, each under a heading, so it can answer how anything in ai-fact works. The wheel carries both
@@ -320,7 +324,10 @@ from `src/ai_fact/examples/seed.json`, the one copy. The page saves its state in
 ticket key links; empty, or anything but an http(s) URL, means no link. `timeZone`, also set in
 Export & run, is the zone the generated prompts give times in ("Times in <zone>."); empty leaves
 that sentence out. The chat box (`popups/chat.ts`) is one box for the advisor and every agent,
-picked from a list at its top. For the advisor it runs the same steps whether it opened by itself or
+picked from a list at its top. Opened to one still answering a question (after a close, a switch or a
+reload), it shows that question with thinking…, keeps the field off and reads the chat every 2 seconds
+until `asking` is null, then draws the chat from that read; a question that did not go in shows with
+an error. For the advisor it runs the same steps whether it opened by itself or
 from a click on its figure in the city: it opens by itself on load while Claude Code is missing or
 signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
 the server. To work on it, run `npm run dev` in `web/` (a watching build) next to

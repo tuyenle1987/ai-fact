@@ -29,8 +29,10 @@ AUTH_TIMEOUT = 15  # seconds for `claude auth status`
 INSTALLING = threading.Lock()  # held while the installer runs: one install at a time
 SIGNING_IN = threading.Lock()  # held while `claude auth login` runs: one sign-in at a time
 TALKING = threading.Lock()  # one turn at a time: two resuming one session at once would fork its history
+ASKING: dict[str, str] = {}  # while a turn runs, its question, under "q"
+GUARD = threading.Lock()  # held to read or change ASKING and to add to the chat, so no read sees a question in both
 Q_MAX = 4000  # characters in a question
-HISTORY = 50  # messages GET /api/advisor returns
+HISTORY = 50  # messages GET /api/advisor and GET /api/advisor/chat return
 NOT_INSTALLED = "Claude Code is not installed: the advisor next to the Main Hall installs it."
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a colour or cursor code in the installer's output
 
@@ -48,7 +50,7 @@ def can_install() -> bool:
 
 
 def status() -> dict[str, Any]:
-    """Installed (its --version ran), that version, signed in, what is running, and the chat so far."""
+    """Installed (its --version ran), that version, signed in, what is running, and the chat so far (so_far())."""
     version = _version()
     return {
         "canInstall": can_install(),
@@ -57,8 +59,15 @@ def status() -> dict[str, Any]:
         "loggedIn": version is not None and _logged_in(),
         "installing": INSTALLING.locked(),
         "signingIn": SIGNING_IN.locked(),
-        "history": history(),
+        **so_far(),
     }
+
+
+def so_far() -> dict[str, Any]:
+    """The chat's history and the question a turn is answering now (asking; None when none), read under GUARD. Runs
+    no claude, so the page may poll it while a turn runs."""
+    with GUARD:
+        return {"history": history(), "asking": ASKING.get("q")}
 
 
 def _version() -> str | None:
@@ -186,8 +195,12 @@ def chat(q: Any) -> dict[str, Any]:
     if not TALKING.acquire(blocking=False):
         raise Busy("the advisor is still answering the last question")
     try:
+        with GUARD:
+            ASKING["q"] = text
         return _turn(text)
     finally:
+        with GUARD:
+            ASKING.clear()
         TALKING.release()
 
 
@@ -211,7 +224,9 @@ def _turn(q: str) -> dict[str, Any]:
         return {"error": "the advisor could not answer" + (f": {answer[:300]}" if answer else "")}
     if create:
         _save_session(sid)
-    chats.append(paths.advisor_log(), [("you", q), ("advisor", answer)])
+    with GUARD:  # in one hold: no read sees the question both asked and in the chat
+        ASKING.clear()
+        chats.append(paths.advisor_log(), [("you", q), ("advisor", answer)])
     return {"answer": answer}
 
 

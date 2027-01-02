@@ -4,7 +4,7 @@
 import { getJSON, post, query } from "../api";
 import { byId, esc, maybeId, toast } from "../helpers";
 import { app, state } from "../state";
-import type { AdvisorInstall, AdvisorReply, AdvisorStatus, AgentChat, ReasonReply, Recall } from "../types";
+import type { AdvisorInstall, AdvisorReply, AdvisorStatus, AgentChat, ChatSoFar, ReasonReply, Recall } from "../types";
 
 export const ADVISOR = "advisor"; // who the box is open to for the advisor; any other who is an agent's name
 export const SEEN_KEY = "ai-fact-advisor"; // "all-set" once the advisor reached All set in this browser
@@ -14,6 +14,7 @@ export const LOGIN_CMD = "claude auth login";
 export const SETUP_URL = "https://code.claude.com/docs/en/setup";
 export const POLL_MS = 2000;
 const NO_SERVER = "needs the local server (ai-fact serve)";
+const NO_ANSWER = "no answer came back: ask again";
 
 interface Answer {
   who: string;
@@ -144,12 +145,15 @@ async function latest(who: string, live: () => boolean): Promise<void> {
   if (live()) top.innerHTML = html;
 }
 
-/** The agent's chat so far, oldest first, then its question field, off until then so a new message goes below it. */
+/** The agent's chat so far, oldest first, then its question field: off until then, so a new message goes below it,
+ * and while a question asked earlier is still being answered (answered()). */
 async function agentChat(who: string, live: () => boolean): Promise<void> {
+  const url = "/api/chat?" + query({ agent: who });
   composer(live, `Ask ${who} about its work`, null);
-  const saved = await getJSON<AgentChat>("/api/chat?" + query({ agent: who })).catch(() => null); // no server: latest() says so
+  const saved = await getJSON<AgentChat>(url).catch(() => null); // no server: latest() says so
   if (!live()) return;
   saved?.history.forEach((m) => message(m.who, m.text));
+  if (saved?.asking && !(await answered(live, saved.asking, () => getJSON<AgentChat>(url)))) return;
   composer(live, `Ask ${who} about its work`, (q) =>
     post<ReasonReply>("/api/reason", { agent: who, q }).then((r) => ({
       who: r.answer ? who : "error",
@@ -170,6 +174,31 @@ function message(who: string, text: string, hint = ""): void {
   );
   const s = byId("chat-scroll");
   s.scrollTop = s.scrollHeight;
+}
+
+/** A question asked before this open that is still being answered: it shows as asked, with thinking…, and read() is
+ * asked every POLL_MS (again after a failed read) until the answer is in. Then the chat is drawn from that read, and
+ * a question that did not go in shows with an error. False once the box is closed or open to someone else. */
+async function answered(live: () => boolean, asking: string, read: () => Promise<ChatSoFar>): Promise<boolean> {
+  const wait = byId("chat-wait");
+  message("you", asking);
+  wait.style.display = "";
+  for (;;) {
+    await new Promise((ok) => window.setTimeout(ok, POLL_MS));
+    if (!live()) return false;
+    const c = await read().catch(() => null);
+    if (!live()) return false;
+    if (!c || c.asking) continue;
+    wait.style.display = "none";
+    byId("chat-msgs").innerHTML = "";
+    c.history.forEach((m) => message(m.who, m.text));
+    const q = c.history.at(-2); // the question, when its answer went in after it
+    if (q?.who !== "you" || q.text !== asking) {
+      message("you", asking);
+      message("error", NO_ANSWER);
+    }
+    return true;
+  }
 }
 
 /** The question field and Send for one conversation; with no ask they stay off (the advisor's steps come first).
@@ -264,6 +293,7 @@ async function flow(live: () => boolean): Promise<void> {
     markSeen();
     say("All set. Ask me anything, or start the setup guide.");
     s.history.forEach((m) => message(m.who, m.text));
+    if (s.asking && !(await answered(live, s.asking, () => getJSON<ChatSoFar>("/api/advisor/chat")))) return;
     const go = composer(live, "Ask about the setup", (q) =>
       post<AdvisorReply>("/api/advisor/chat", { q }).then((r) => ({
         who: r.answer ? "advisor" : "error",
@@ -271,7 +301,7 @@ async function flow(live: () => boolean): Promise<void> {
       })),
     );
     const guide = byId("adv-guide");
-    guide.style.display = s.history.length ? "none" : "";
+    guide.style.display = byId("chat-msgs").children.length ? "none" : ""; // as the box shows it: answered() drew it again
     guide.onclick = () => void go(GUIDE_Q);
   } catch {
     if (live()) say(NO_SERVER);

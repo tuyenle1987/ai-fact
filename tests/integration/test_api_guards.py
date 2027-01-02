@@ -38,6 +38,7 @@ ENDPOINTS = {
     ("post", "/api/board"),
     ("get", "/api/advisor"),  # new: the advisor next to the Main Hall
     *[("post", f"/api/advisor/{name}") for name in ("install", "login", "chat")],
+    ("get", "/api/advisor/chat"),
     ("get", "/api/chat"),  # new: an agent's chat in the chat box
 }
 REFUSED = (403, {"error": "origin not allowed (same-origin only)"})
@@ -366,7 +367,7 @@ def test_only_get_and_post_exist_and_any_other_method_gets_the_stdlib_servers_50
         *[("POST", f"/api/{path}?x=1") for path in ("state", "install", "run", "reason", "playbooks/act")],
         *[("POST", f"/api/advisor/{path}?x=1") for path in ("install", "login", "chat")],
         ("GET", "/api/advisor?x=1"),
-        ("GET", "/api/advisor/chat"),  # POST only
+        ("GET", "/api/advisor/chat?x=1"),
     ],
 )
 def test_an_unknown_path_or_the_other_method_is_a_404(api: TestClient, method: str, path: str) -> None:

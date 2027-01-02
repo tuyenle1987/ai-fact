@@ -1,6 +1,7 @@
 """Agent memory and the system index: GET /api/ask, /api/knowledge and /api/search, POST /api/reason, and the
 agent's chat it keeps, GET /api/chat."""
 
+import contextlib
 import json
 import re
 import subprocess
@@ -13,6 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_fact import claude, memory, paths
+from ai_fact.services import chats
+from ai_fact.services import memory as service
 from tests.conftest import FAKE_CLAUDE, Sandbox, script
 from tests.integration.api_client import page_client
 
@@ -368,7 +371,10 @@ def test_agents_whose_names_clean_alike_keep_their_own_chats(api: TestClient, sa
 def test_a_blank_or_unknown_agent_has_an_empty_chat(api: TestClient, query: str) -> None:
     saved_chat("item", ["hi", "hello"])  # agent item's chat: a blank name, which cleans to item, does not read it
     r = api.get("/api/chat" + query)
-    assert (r.status_code, r.json()) == (200, {"agent": "ghost" if "ghost" in query else "", "history": []})
+    assert (r.status_code, r.json()) == (
+        200,
+        {"agent": "ghost" if "ghost" in query else "", "history": [], "asking": None},
+    )
 
 
 def test_an_agents_chat_recovers_from_a_torn_line_and_returns_its_last_50(api: TestClient) -> None:
@@ -414,3 +420,78 @@ def test_a_second_question_to_an_agent_still_answering_is_a_409_that_asks_nothin
     assert chat(api, "dev") == [("you", "one"), ("dev", first[0].json()["answer"])]
     assert not [c for c in sandbox.claude_calls() if "Question: two" in c["argv"][-1]]
     assert "answer" in api.post("/api/reason", json={"agent": "dev", "q": "four"}).json(), "free once it answered"
+
+
+# ---------- what an agent is asked now: GET /api/chat's asking, while POST /api/reason runs ----------
+
+
+@contextlib.contextmanager
+def answering(api: TestClient, monkeypatch: pytest.MonkeyPatch, body: str, reply: Any = None) -> Iterator[list[Any]]:
+    """Posts the question in body and holds it in claude.reason until the block ends; the list yielded gets the
+    response then. With a reply, claude.reason answers that instead of running the fake."""
+    held, go = threading.Event(), threading.Event()
+    real = claude.reason
+
+    def hold(prompt: str, timeout: float = 120) -> Any:
+        held.set()
+        go.wait(10)
+        return reply or real(prompt, timeout=timeout)
+
+    monkeypatch.setattr(claude, "reason", hold)
+    done: list[Any] = []
+    t = threading.Thread(target=lambda: done.append(api.post("/api/reason", content=body)))
+    t.start()
+    try:
+        assert held.wait(10), "the question is being answered"
+        yield done
+    finally:
+        go.set()
+        t.join(timeout=20)
+
+
+def test_while_an_agent_answers_its_chat_names_the_question_and_then_holds_it_with_its_answer(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved_chat("dev", ["what did you fix?", "the null check"])
+    so_far = [("you", "what did you fix?"), ("dev", "the null check")]
+    with answering(api, monkeypatch, json.dumps({"agent": "dev", "q": " and the second one? "})) as done:
+        r = api.get("/api/chat?agent=dev").json()
+        assert (r["asking"], [(m["who"], m["text"]) for m in r["history"]]) == ("and the second one?", so_far)
+        assert api.get("/api/chat?agent=ops").json()["asking"] is None, "only dev is asked"
+    answer = done[0].json()["answer"]
+    r = api.get("/api/chat?agent=dev").json()
+    assert r["asking"] is None
+    assert [(m["who"], m["text"]) for m in r["history"]] == [*so_far, ("you", "and the second one?"), ("dev", answer)]
+
+
+def test_the_question_being_answered_reads_as_its_line_in_the_chat_will(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answered = subprocess.CompletedProcess(["claude"], 0, "it is\n", "")
+    with answering(api, monkeypatch, json.dumps({"agent": "dev", "q": "is it\u0000 fixed\ud800?"}), answered) as done:
+        assert api.get("/api/chat?agent=dev").json()["asking"] == "is it\ufffd fixed\ufffd?", "cleaned, as lines are"
+    assert done[0].status_code == 200
+    assert chat(api, "dev") == [("you", "is it\ufffd fixed\ufffd?"), ("dev", "it is")]
+
+
+def test_the_pair_goes_into_the_chat_under_the_lock_a_read_of_the_chat_waits_for(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+    real = chats.append
+
+    def append(f: Any, messages: Any) -> None:
+        held.append(service.GUARD.locked())
+        real(f, messages)
+
+    monkeypatch.setattr(chats, "append", append)
+    assert "answer" in api.post("/api/reason", json={"agent": "dev", "q": "what did you fix?"}).json()
+    assert held == [True], "the pair went in with the lock held, as asking ended"
+    got: list[Any] = []
+    with service.GUARD:
+        t = threading.Thread(target=lambda: got.append(api.get("/api/chat?agent=dev")))
+        t.start()
+        t.join(0.3)
+        assert t.is_alive(), "the read waits for the lock"
+    t.join(10)
+    assert [m["who"] for m in got[0].json()["history"]] == ["you", "dev"]

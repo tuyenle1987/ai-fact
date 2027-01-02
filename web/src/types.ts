@@ -231,19 +231,23 @@ export interface ChatLine {
   at: string;
 }
 
-export interface AgentChat {
-  agent: string;
-  history: ChatLine[]; // its chat's last 50 messages, oldest first
+/** A chat as the server reads it: an answer that lands moves its question from asking into history, in one step. */
+export interface ChatSoFar {
+  history: ChatLine[]; // the chat's last 50 messages, oldest first
+  asking: string | null; // the question being answered now; null when none
 }
 
-export interface AdvisorStatus {
+export interface AgentChat extends ChatSoFar {
+  agent: string;
+}
+
+export interface AdvisorStatus extends ChatSoFar {
   canInstall: boolean; // this is macOS or Linux, the systems the advisor installs Claude Code on
   installed: boolean;
   version: string | null;
   loggedIn: boolean;
   installing: boolean;
   signingIn: boolean;
-  history: ChatLine[];
 }
 
 export interface AdvisorInstall {

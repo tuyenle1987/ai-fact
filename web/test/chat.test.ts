@@ -16,13 +16,15 @@ const READY: AdvisorStatus = {
   installing: false,
   signingIn: false,
   history: [],
+  asking: null,
 };
 const MISSING = { ...READY, installed: false, version: null, loggedIn: false };
 const SIGNED_OUT = { ...READY, loggedIn: false };
 const ALL_SET = "All set. Ask me anything, or start the setup guide.";
 
-/** The server: GET /api/advisor answers each status in turn, then the last again; each POST its own replies,
- * where a promise is a reply that comes when the test resolves it. */
+/** The server: GET /api/advisor answers each status in turn, then the last again; every other URL its own replies,
+ * in turn, where a key "<METHOD> <url>" is that method's alone, and a promise is a reply that comes when the test
+ * resolves it. */
 function serve(gets: AdvisorStatus[], posts: Record<string, unknown[]> = {}): string[] {
   const calls: string[] = [];
   vi.stubGlobal(
@@ -30,7 +32,7 @@ function serve(gets: AdvisorStatus[], posts: Record<string, unknown[]> = {}): st
     vi.fn((url: string, init?: RequestInit) => {
       const method = init?.method || "GET";
       if (url.startsWith("/api/advisor")) calls.push(`${method} ${url}${typeof init?.body === "string" ? " " + init.body : ""}`);
-      const next = url === "/api/advisor" && method === "GET" ? (gets.length > 1 ? gets.shift() : gets[0]) : posts[url]?.shift();
+      const next = url === "/api/advisor" && method === "GET" ? (gets.length > 1 ? gets.shift() : gets[0]) : (posts[`${method} ${url}`] ?? posts[url])?.shift();
       if (next === undefined) return Promise.reject(new Error("offline"));
       return Promise.resolve(next).then((body) => ({ ok: true, json: () => Promise.resolve(body) }));
     }),
@@ -43,6 +45,8 @@ const poll = () => vi.advanceTimersByTimeAsync(POLL_MS);
 const shown = () => document.getElementById("chat")?.style.display === "flex";
 const lines = () => [...(document.getElementById("chat-top")?.children ?? [])].map((e) => e.textContent?.trim() ?? "");
 const click = (id: string) => (document.getElementById(id) as HTMLElement).click();
+const thinking = () => document.getElementById("chat-wait")?.style.display === "";
+const fieldAndSendOff = () => [(document.getElementById("chat-q") as HTMLTextAreaElement).disabled, (document.getElementById("chat-send") as HTMLButtonElement).disabled];
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // the polls every 2 s
@@ -324,6 +328,40 @@ describe("the advisor's chat", () => {
     ]);
     expect(document.getElementById("adv-guide")?.style.display).toBe("none");
   });
+
+  it("opened again before its answer, it shows the question and thinking…, then the answer, with no click", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const AT = "2026-12-31T10:00:00+00:00";
+    const turn = [
+      { who: "you", text: "what next?", at: AT },
+      { who: "advisor", text: "Open the Main Hall", at: AT },
+    ];
+    const calls = serve([READY, { ...READY, asking: "what next?" }], {
+      "/api/advisor/chat": [new Promise((ok) => (answer = ok))],
+      "GET /api/advisor/chat": [{ history: [], asking: "what next?" }, { history: turn, asking: null }],
+    });
+    openAdvisor();
+    await settle();
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "what next?";
+    click("chat-send");
+    closeChat();
+    openAdvisor();
+    await settle();
+    expect(lines().at(-1)).toBe(ALL_SET);
+    expect(messages()).toEqual([["you", "what next?"]]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([true, true, true]);
+    await poll(); // still answering
+    expect([messages().length, thinking()]).toEqual([1, true]);
+    answer({ answer: "Open the Main Hall" }); // to the earlier open, which is no longer live
+    await poll();
+    expect(messages()).toEqual([
+      ["you", "what next?"],
+      ["advisor", "Open the Main Hall"],
+    ]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([false, false, false]);
+    expect(document.getElementById("adv-guide")?.style.display).toBe("none");
+    expect(calls.filter((c) => c.startsWith("GET"))).toEqual(["GET /api/advisor", "GET /api/advisor", "GET /api/advisor/chat", "GET /api/advisor/chat"]);
+  });
 });
 
 describe("one chat box for the advisor and every agent", () => {
@@ -405,7 +443,8 @@ describe("each agent keeps its chat", () => {
   const AT = "2026-12-31T10:00:00+00:00";
   const MEMORY = { mode: "recency/keyword", results: [{ kind: "output", at: "2026-12-31T09:00:00", text: "opened PR 12" }] };
   const line = (who: string, text: string) => ({ who, text, at: AT });
-  const chatOf = (agent: string, ...said: [string, string][]) => ({ agent, history: said.map(([who, text]) => line(who, text)) });
+  const chatOf = (agent: string, ...said: [string, string][]) => ({ agent, history: said.map(([who, text]) => line(who, text)), asking: null });
+  const asking = (chat: object, q: string) => ({ ...chat, asking: q }); // as the server reads it while q is answered
   const SO_FAR: [string, string][] = [
     ["you", "what did you fix?"],
     ["dev", "the <b>null</b> check"],
@@ -541,5 +580,80 @@ describe("each agent keeps its chat", () => {
       ["you", "hello?"],
       ["error", "needs the local server (ai-fact serve)"],
     ]);
+  });
+
+  it("back on an agent before its answer: the question and thinking… show, Send is off, and the answer lands once", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const pair: [string, string][] = [
+      ["you", "hello?"],
+      ["dev", "the cart total"],
+    ];
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY, MEMORY],
+      "/api/chat?agent=dev": [chatOf("dev"), asking(chatOf("dev"), "hello?"), asking(chatOf("dev"), "hello?"), chatOf("dev", ...pair)],
+      "/api/ask?agent=ops&q=": [MEMORY],
+      "/api/chat?agent=ops": [chatOf("ops")],
+      "/api/reason": [new Promise((ok) => (answer = ok))],
+    });
+    openChat("dev");
+    await settle();
+    ask("hello?");
+    openChat("ops");
+    await settle();
+    openChat("dev");
+    await settle();
+    expect(messages()).toEqual([["you", "hello?"]]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([true, true, true]);
+    await poll(); // still answering
+    expect([messages().length, thinking()]).toEqual([1, true]);
+    answer({ answer: "the cart total", mode: "session", used: 0 }); // to the first open, which is no longer live
+    await poll();
+    expect(messages()).toEqual(pair);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([false, false, false]);
+    expect(chatCalls()).toEqual(["/api/chat?agent=dev", "/api/chat?agent=ops", ...Array<string>(3).fill("/api/chat?agent=dev")]);
+  });
+
+  it("opened fresh, as after a reload, while its agent still answers, it shows the question, then the answer", async () => {
+    const q: [string, string] = ["you", "and the second one?"];
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [asking(DEV_SO_FAR, q[1]), chatOf("dev", ...SO_FAR, q, ["dev", "the cart total"])],
+    });
+    openChat("dev");
+    await settle();
+    expect(messages()).toEqual([...SO_FAR, q]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([true, true, true]);
+    await poll();
+    expect(messages()).toEqual([...SO_FAR, q, ["dev", "the cart total"]]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([false, false, false]);
+  });
+
+  it("a question whose answer never went into the chat stays, with an error, once it is over", async () => {
+    serve([READY], { "/api/ask?agent=dev&q=": [MEMORY], "/api/chat?agent=dev": [asking(DEV_SO_FAR, "and then?"), DEV_SO_FAR] });
+    openChat("dev");
+    await settle();
+    await poll();
+    expect(messages()).toEqual([...SO_FAR, ["you", "and then?"], ["error", "no answer came back: ask again"]]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([false, false, false]);
+  });
+
+  it("a read that fails while it waits is made again; closing the box stops them", async () => {
+    let fail: (e: Error) => void = () => {};
+    serve([READY], {
+      "/api/ask?agent=dev&q=": [MEMORY],
+      "/api/chat?agent=dev": [asking(DEV_SO_FAR, "and then?"), new Promise((_, no) => (fail = no)), asking(DEV_SO_FAR, "and then?")],
+    });
+    openChat("dev");
+    await settle();
+    await poll();
+    fail(new Error("server restarting"));
+    await settle();
+    expect([messages().length, thinking()]).toEqual([3, true]);
+    await poll();
+    expect(chatCalls()).toHaveLength(3);
+    closeChat();
+    await poll();
+    await poll();
+    expect(chatCalls()).toHaveLength(3);
   });
 });

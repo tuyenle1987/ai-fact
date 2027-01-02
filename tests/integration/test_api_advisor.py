@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_fact import claude, paths
-from ai_fact.services import advisor
+from ai_fact.services import advisor, chats
 from tests.conftest import Sandbox, script
 from tests.integration.api_client import page_client
 
@@ -94,6 +94,7 @@ def test_with_claude_code_installed_and_signed_in_the_status_says_so(api: TestCl
         "installing": False,
         "signingIn": False,
         "history": [],
+        "asking": None,
     }
 
 
@@ -211,6 +212,7 @@ def test_install_runs_claude_codes_official_installer_once_and_answers_with_the_
         "installing": False,
         "signingIn": False,
         "history": [],
+        "asking": None,
     }
     assert sandbox.curl_log.read_text() == "-fsSL https://claude.ai/install.sh\n"
     assert len(installer.runs.read_text().split()) == 1
@@ -533,6 +535,65 @@ def test_a_second_turn_while_one_runs_is_a_409_that_writes_nothing(
     assert "answer" in first[0]
     assert len(chat_calls(sandbox)) == 1
     assert advisor.history()[0]["text"] == "one"
+
+
+@contextlib.contextmanager
+def turning(api: TestClient, monkeypatch: pytest.MonkeyPatch, q: str) -> Iterator[list[Any]]:
+    """Asks q and holds the turn in claude.advisor_turn until the block ends; the list yielded gets the response then."""
+    held, go = threading.Event(), threading.Event()
+    real = claude.advisor_turn
+
+    def hold(**kw: Any) -> tuple[int, str]:
+        held.set()
+        go.wait(10)
+        return real(**kw)
+
+    monkeypatch.setattr(advisor.claude, "advisor_turn", hold)
+    done: list[Any] = []
+    t = threading.Thread(target=lambda: done.append(api.post("/api/advisor/chat", json={"q": q})))
+    t.start()
+    try:
+        assert held.wait(10), "the turn runs"
+        yield done
+    finally:
+        go.set()
+        t.join(timeout=20)
+
+
+def test_while_a_turn_runs_the_chat_names_its_question_and_then_holds_it_with_the_answer(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with turning(api, monkeypatch, " what next? ") as done:
+        r = api.get("/api/advisor/chat")
+        assert (r.status_code, r.json()) == (200, {"history": [], "asking": "what next?"})
+        assert api.get("/api/advisor").json()["asking"] == "what next?", "the status says so too"
+    answer = done[0].json()["answer"]
+    for r in (api.get("/api/advisor/chat").json(), api.get("/api/advisor").json()):
+        assert r["asking"] is None
+        assert [(m["who"], m["text"]) for m in r["history"]] == [("you", "what next?"), ("advisor", answer)]
+
+
+def test_a_turn_goes_into_the_chat_under_the_lock_a_read_of_the_chat_waits_for(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+    real = chats.append
+
+    def append(f: Any, messages: Any) -> None:
+        held.append(advisor.GUARD.locked())
+        real(f, messages)
+
+    monkeypatch.setattr(chats, "append", append)
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
+    assert held == [True], "the pair went in with the lock held, as asking ended"
+    got: list[Any] = []
+    with advisor.GUARD:
+        t = threading.Thread(target=lambda: got.append(api.get("/api/advisor/chat")))
+        t.start()
+        t.join(0.3)
+        assert t.is_alive(), "the read waits for the lock"
+    t.join(10)
+    assert [m["who"] for m in got[0].json()["history"]] == ["you", "advisor"]
 
 
 def test_a_chat_with_no_claude_code_says_so(api: TestClient, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:

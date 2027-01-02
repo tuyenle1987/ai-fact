@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body
 
 from ai_fact.api import routing
 from ai_fact.api.routing import CompatRoute
-from ai_fact.api.schemas import AdvisorAnswer, AdvisorInstall, AdvisorLogin, AdvisorStatus, Error
+from ai_fact.api.schemas import AdvisorAnswer, AdvisorChat, AdvisorInstall, AdvisorLogin, AdvisorStatus, Error
 from ai_fact.services import advisor
 
 router = APIRouter(route_class=CompatRoute, tags=["advisor"])
@@ -63,3 +63,8 @@ def chat(body: ChatBody = None) -> Any:
         return advisor.chat(body.get("q") if isinstance(body, dict) else None)
     except advisor.Busy as e:
         return routing.error(409, str(e))
+
+
+@router.get("/api/advisor/chat", response_model=AdvisorChat)
+def read_chat() -> dict[str, Any]:
+    return advisor.so_far()
