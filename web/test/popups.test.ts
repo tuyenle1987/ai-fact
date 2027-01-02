@@ -519,3 +519,115 @@ describe("the playbook library in Main Hall → Playbooks", () => {
     expect(textUnder("deploy-check").textContent).toBe("✕ no playbook deploy-check in the library");
   });
 });
+
+describe("rules and what was seen again, in Main Hall → Playbooks", () => {
+  const ROW = { stuck: "runs cron", pass: 4, total: 4, patched: false, created: "", uses: 0 };
+  const OVERVIEW = {
+    drafts: [
+      { ...ROW, slug: "use-the-dag", seen: 2, days: 2, sessions: 1, status: "ready" },
+      { ...ROW, slug: "older-draft", seen: 3, sessions: 2, status: "needs review" }, // made before the 2-day rule
+    ],
+    installed: [
+      { ...ROW, slug: "deploy-steps", seen: 2, days: 2, sessions: 2, status: "installed", again: 2 },
+      { ...ROW, slug: "quiet-one", seen: 2, days: 2, sessions: 2, status: "installed", again: 0 },
+      { ...ROW, slug: "old-install", seen: 2, sessions: 2, status: "installed" }, // installed before counting began
+    ],
+    terms: [],
+    proposals: [],
+    rules: [
+      {
+        id: "r1",
+        rule: "Read the run log <b>before</b> the code.",
+        example: 'The agent guessed; you said <img src=x onerror="alert(1)"> read the log.',
+        where: "every task",
+        ids: ["m1", "m2"],
+        days: 2,
+        status: "proposed",
+      },
+      { id: "r2", rule: "Tag the release first.", example: "It shipped untagged twice.", where: "deploy-steps", ids: ["m3", "m4", "m5"], days: 3, status: "proposed" },
+    ],
+    rules_in_use: [
+      { id: "r3", rule: "Say which <i>file</i> you changed.", where: "every task", ids: [], days: 2, status: "applied", applied_at: "2099-01-02T01:00:00Z", again: ["2099-01-05", "2099-01-04"] },
+      { id: "r4", rule: "Name the failing step.", where: "deploy-steps", ids: [], days: 2, status: "applied", applied_at: "2099-01-03T00:00:00Z", again: [] },
+    ],
+    last: {},
+    schedule: {},
+    skills: [{ slug: "deploy-steps", name: "Deploy steps", description: "ship a release" }],
+    running: false,
+  };
+  const LIB = {
+    total: 3,
+    items: [
+      { slug: "deploy-steps", name: "Deploy steps", description: "ship a release" },
+      { slug: "quiet-one", name: "quiet-one", description: "a playbook no mistake came back to" },
+      { slug: "old-install", name: "old-install", description: "installed before counting began" },
+    ],
+  };
+  const sent: unknown[] = [];
+  beforeEach(() => {
+    sent.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === "/api/playbooks/act") sent.push(JSON.parse(init?.body as string));
+        const body = url === "/api/playbooks/act" ? { ok: true } : url.startsWith("/api/playbooks/library") ? LIB : url === "/api/playbooks" ? OVERVIEW : null;
+        return body ? Promise.resolve(new Response(JSON.stringify(body))) : Promise.reject(new Error("offline"));
+      }),
+    );
+  });
+  const item = (id: string) => document.querySelector<HTMLElement>(`#pb-lists .item[data-id="${id}"]`) as HTMLElement;
+  const section = (title: string) =>
+    [...document.querySelectorAll<HTMLElement>("#pb-lists > div")].find((d) => d.textContent?.startsWith(title))?.nextElementSibling as HTMLElement;
+  const click = async (id: string, action: string): Promise<void> => {
+    (item(id).querySelector(`.pb-act[data-a="${action}"]`) as HTMLElement).click();
+    await flush();
+  };
+
+  it("Rules waiting for you: each rule, where it goes, how often and on how many days, its example, and Apply or Dismiss", async () => {
+    await openPlaybooks();
+    expect(document.getElementById("pb-lists")?.textContent).toContain("Rules waiting for you · 2");
+    expect([...section("Rules waiting for you").querySelectorAll<HTMLElement>(".item")].map((r) => r.dataset.id)).toEqual(["r1", "r2"]);
+    const every = item("r1");
+    expect(every.textContent).toContain("Read the run log <b>before</b> the code.");
+    expect(every.textContent).toContain("every task, in CLAUDE.md · seen 2× on 2 days");
+    expect(every.textContent).toContain('The agent guessed; you said <img src=x onerror="alert(1)"> read the log.');
+    expect(every.querySelector("b, img")).toBeNull(); // text, never HTML
+    expect(every.textContent).toContain("Apply adds this line to ~/.claude/CLAUDE.md, which Claude Code reads on every task.");
+    const one = item("r2");
+    expect(one.textContent).toContain("Deploy steps · seen 3× on 3 days");
+    expect(one.textContent).not.toContain("CLAUDE.md");
+    await click("r1", "apply-rule");
+    await click("r2", "dismiss-rule");
+    expect(sent).toEqual([
+      { action: "apply-rule", id: "r1" },
+      { action: "dismiss-rule", id: "r2" },
+    ]);
+  });
+
+  it("Rules in use: when each was applied and how often its mistake came back since; a rule for every task can be removed", async () => {
+    await openPlaybooks();
+    expect([...section("Rules in use").querySelectorAll<HTMLElement>(".item")].map((r) => r.dataset.id)).toEqual(["r3", "r4"]);
+    expect(item("r3").textContent).toContain("Say which <i>file</i> you changed.");
+    expect(item("r3").querySelector("i")).toBeNull();
+    expect(item("r3").textContent).toContain("every task, in CLAUDE.md · applied 2099-01-02 · seen again 2× since, last 2099-01-05");
+    expect(item("r4").textContent).toContain("Deploy steps · applied 2099-01-03 · not seen again since");
+    expect(item("r4").querySelector(".pb-act")).toBeNull(); // its line lives in that playbook
+    await click("r3", "remove-rule");
+    expect(sent).toEqual([{ action: "remove-rule", id: "r3" }]);
+  });
+
+  it("a draft says on how many days its moments were seen; one from before that rule still says in how many sessions", async () => {
+    await openPlaybooks();
+    expect(item("use-the-dag").textContent).toContain("seen 2× on 2 days · tests 4/4 pass");
+    expect(item("older-draft").textContent).toContain("seen 3× in 2 sessions · tests 4/4 pass");
+  });
+
+  it("a library row of a playbook from discovery says how often its mistake was seen again since it was installed", async () => {
+    await openPlaybooks();
+    const lib = (slug: string) => document.querySelector<HTMLElement>(`.pb-lib-row[data-slug="${slug}"]`) as HTMLElement;
+    expect(lib("deploy-steps").textContent).toContain("seen again 2× since installed");
+    expect(lib("quiet-one").textContent).toContain("not seen again since installed");
+    expect(lib("old-install").textContent).toContain("used 0× in the last 30 days");
+    expect(lib("old-install").textContent).not.toContain("seen again"); // nothing was counted for it: no claim
+  });
+});

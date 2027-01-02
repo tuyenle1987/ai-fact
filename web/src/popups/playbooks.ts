@@ -6,7 +6,7 @@ import { hudReview } from "../hud";
 import { dockWatch, liveLog } from "../logs";
 import { NO_SERVER } from "../sources";
 import { app, save, state } from "../state";
-import type { Draft, HandSkill, Library, LibraryText, PlaybookView, PlaybooksOverview, Reply } from "../types";
+import type { Draft, HandSkill, Library, LibraryText, PlaybookView, PlaybooksOverview, Reply, Rule } from "../types";
 import { ui } from "../ui";
 import { connectorTools } from "../workflow";
 import { card, closeForm, hideMenu, showForm } from "./frame";
@@ -24,7 +24,7 @@ export async function openPlaybooks(): Promise<void> {
   hideMenu();
   const fcard = card();
   fcard.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b style="font-size:16px" id="pb-title">Playbooks</b><button class="btn sm" id="cf-cancel">✕</button></div>
-      <p class="hint" style="margin:0 0 10px;line-height:1.5">Playbooks grow from your real work. Discovery reads your Claude Code sessions and finds where the agent got stuck: you pushed back, or it had to ask. When the same fix shows up in 2 or more sessions, it drafts a short playbook, tests it on 4 made-up requests, and patches it once if a test fails. Nothing goes into <code>~/.claude/skills</code> until you click Install.</p>
+      <p class="hint" style="margin:0 0 10px;line-height:1.5">Playbooks grow from your real work. Discovery reads your Claude Code sessions and finds where the agent got stuck: you pushed back, or it had to ask. When the same fix shows up on 2 or more days, it drafts a short playbook, tests it on 4 made-up requests, and patches it once if a test fails. A fix that fits in one line comes as a rule instead, for one playbook or for every task. Nothing goes into <code>~/.claude/skills</code> or <code>~/.claude/CLAUDE.md</code> until you click Install or Apply.</p>
       ${
         app.server
           ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn pri" id="pb-disc">▶ Discover now</button><button class="btn" id="pb-prune">Prune now</button><span class="hint" id="pb-last"></span></div>
@@ -90,12 +90,15 @@ export async function openPlaybooks(): Promise<void> {
     }
     if (opened.has(sl)) show(text); // unless it was folded away meanwhile
   };
+  // a playbook from discovery: how often its mistake came back. No count: installed before this app counted them
+  const seenAgain = (x: Draft): string =>
+    typeof x.again !== "number" ? "" : x.again ? ` · seen again ${x.again}× since installed` : " · not seen again since installed";
   const drawLib = (): void => {
     const el = maybeId("pb-lib");
     if (!el) return;
     const rows = lib.items.map((x) => {
       const disc = installed.find((i) => i.slug === x.slug);
-      return `<div class="item pb-lib-row" data-slug="${esc(x.slug)}"><span style="flex:1;min-width:0">${disc ? `<span class="nm pb-lib-open" style="cursor:pointer;text-decoration:underline">${esc(x.name)}</span> <span class="pill">from discovery</span>` : `<span class="nm">${esc(x.name)}</span>`}<br><span class="meta">${esc((x.description || "").slice(0, 120))}${disc ? ` · used ${disc.uses}× in the last 30 days` : ""}</span></span></div>`;
+      return `<div class="item pb-lib-row" data-slug="${esc(x.slug)}"><span style="flex:1;min-width:0">${disc ? `<span class="nm pb-lib-open" style="cursor:pointer;text-decoration:underline">${esc(x.name)}</span> <span class="pill">from discovery</span>` : `<span class="nm">${esc(x.name)}</span>`}<br><span class="meta">${esc((x.description || "").slice(0, 120))}${disc ? ` · used ${disc.uses}× in the last 30 days${seenAgain(disc)}` : ""}</span></span></div>`;
     });
     el.innerHTML = lib.total
       ? `<div style="font-weight:700;margin:10px 0 4px">Library · ${lib.total} playbook${lib.total === 1 ? "" : "s"}</div><div class="list">${rows.join("") || '<div class="empty">No playbook matches.</div>'}</div>`
@@ -155,6 +158,9 @@ export async function openPlaybooks(): Promise<void> {
     }
     const open = (x: { slug: string }): string =>
       `<span class="nm pb-open" style="cursor:pointer;text-decoration:underline">${esc(x.slug)}</span>`;
+    const every = (r: Rule): boolean => r.where === "every task";
+    const where = (r: Rule): string => (every(r) ? "every task, in CLAUDE.md" : (d.skills || []).find((s) => s.slug === r.where)?.name || r.where);
+    const last = (days: string[]): string => days.reduce((a, b) => (b > a ? b : a), "");
     lists.innerHTML =
       sec(
         "Changes from team meetings",
@@ -174,10 +180,31 @@ export async function openPlaybooks(): Promise<void> {
           d.drafts.map((x) =>
             row(
               x.slug,
-              `${open(x)} <span class="pill">${esc(x.status)}</span><br><span class="meta">${esc(x.stuck)}</span><br><span class="meta">seen ${x.seen}× in ${x.sessions} sessions · tests ${x.pass}/${x.total} pass${x.patched ? " after one patch" : ""}</span>`,
+              `${open(x)} <span class="pill">${esc(x.status)}</span><br><span class="meta">${esc(x.stuck)}</span><br><span class="meta">seen ${x.seen}× ${x.days ? `on ${x.days} days` : `in ${x.sessions} sessions`} · tests ${x.pass}/${x.total} pass${x.patched ? " after one patch" : ""}</span>`,
               btns(["install", "Install"], ["discard", "Discard"]),
             ),
           ),
+        ) +
+        sec(
+          "Rules waiting for you",
+          (d.rules || []).map((r) =>
+            row(
+              r.id,
+              `<span class="nm">${esc(r.rule)}</span><br><span class="meta">${esc(where(r))} · seen ${r.ids.length}× on ${r.days} days</span><br><span class="meta">${esc(r.example || "")}</span><br><span class="hint">${every(r) ? "Apply adds this line to ~/.claude/CLAUDE.md, which Claude Code reads on every task." : "Apply adds this line to that playbook, under Learned from runs."}</span>`,
+              btns(["apply-rule", "Apply"], ["dismiss-rule", "Dismiss"]),
+            ),
+          ),
+        ) +
+        sec(
+          "Rules in use",
+          (d.rules_in_use || []).map((r) => {
+            const again = r.again || [];
+            return row(
+              r.id,
+              `<span class="nm">${esc(r.rule)}</span><br><span class="meta">${esc(where(r))} · applied ${esc((r.applied_at || "").slice(0, 10))} · ${again.length ? `seen again ${again.length}× since, last ${esc(last(again))}` : "not seen again since"}</span>`,
+              every(r) ? btns(["remove-rule", "Remove"]) : "", // a playbook's rule is a line in that playbook: no Remove here
+            );
+          }),
         ) +
         sec(
           "Words for the glossary",
@@ -236,7 +263,7 @@ export async function openPlaybooks(): Promise<void> {
             return;
           }
           toast(
-            ({ install: "installed to ~/.claude/skills", "add-term": "added to the team-terms playbook" } as Record<string, string>)[
+            ({ install: "installed to ~/.claude/skills", "add-term": "added to the team-terms playbook", "apply-rule": "rule applied", "remove-rule": "rule removed" } as Record<string, string>)[
               b.dataset.a as string
             ] || "done",
           );

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PerspectiveCamera, Vector3 } from "three";
 
@@ -334,4 +334,56 @@ test("with connected factories the city draws for 3 s in WebGL with no page erro
   const at = await onCityScreen(page, new Vector3(14, (1.6 + 3 * 0.5) / 2, 0)); // the 3rd starter workflow, as above
   await page.mouse.click(at.x, at.y);
   await expect(page.locator("#hud-name")).toHaveText("🏭 Support escalation triage");
+});
+
+test("a rule for every task waits in Playbooks; Apply writes it into ~/.claude/CLAUDE.md and Remove takes it out again", async ({
+  page,
+}) => {
+  const md = join(home, ".claude", "CLAUDE.md"),
+    mine = "# My notes\n\nKeep replies short.\n";
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(md, mine);
+  mkdirSync(join(data, "playbooks"), { recursive: true });
+  const rule = { id: "r-e2e", rule: "Read the run log before the code.", example: "You said: read the log first.", where: "every task" };
+  writeFileSync(join(data, "playbooks", "rules.json"), JSON.stringify([{ ...rule, ids: ["m1", "m2"], days: 2, status: "proposed", at: "2099-01-02T10:00:00+00:00", applied_at: null, again: [] }]));
+  await advisorSeen(page);
+  await page.goto("/");
+  await mainHall(page, "skills");
+  const row = page.locator('#pb-lists .item[data-id="r-e2e"]');
+  await expect(row).toContainText("Read the run log before the code.");
+  await expect(row).toContainText("every task, in CLAUDE.md · seen 2× on 2 days");
+
+  await row.locator('.pb-act[data-a="apply-rule"]').click();
+  const block = "<!-- ai-fact lessons: start -->\n## Lessons from your sessions (ai-fact)\n- Read the run log before the code.\n<!-- ai-fact lessons: end -->\n";
+  await expect.poll(() => readFileSync(md, "utf8")).toBe(mine + "\n" + block);
+  await expect(row).toContainText("not seen again since"); // drawn again, now in Rules in use
+
+  await row.locator('.pb-act[data-a="remove-rule"]').click();
+  await expect.poll(() => readFileSync(md, "utf8")).toBe(mine);
+  await expect(row).toHaveCount(0);
+});
+
+test("a refused Apply says why in a toast over the Playbooks pop-up, and changes nothing", async ({ page }) => {
+  const md = join(home, ".claude", "CLAUDE.md"),
+    broken = "# My notes\n<!-- ai-fact lessons: start -->\n- a start with no end\n";
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(md, broken);
+  mkdirSync(join(data, "playbooks"), { recursive: true });
+  const rule = { id: "r-broken", rule: "Name the failing step.", example: "You said: which step?", where: "every task" };
+  writeFileSync(join(data, "playbooks", "rules.json"), JSON.stringify([{ ...rule, ids: ["m1", "m2"], days: 2, status: "proposed", at: "2099-01-02T10:00:00+00:00", applied_at: null, again: [] }]));
+  await advisorSeen(page);
+  await page.goto("/");
+  await mainHall(page, "skills");
+  await page.locator('#pb-lists .item[data-id="r-broken"] .pb-act[data-a="apply-rule"]').click();
+  const toast = page.locator("#toast");
+  await expect(toast).toHaveText(/^✕ ~\/\.claude\/CLAUDE\.md has a broken ai-fact lessons block .* fix its markers by hand$/);
+  await expect(toast).toHaveCSS("opacity", "1"); // its fade-in done
+  // what paints at the toast's middle: hit-testing skips an element that takes no clicks, so this one takes them here
+  const top = await toast.evaluate((t) => {
+    t.style.pointerEvents = "auto";
+    const b = t.getBoundingClientRect();
+    return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.id;
+  });
+  expect(top).toBe("toast");
+  expect(readFileSync(md, "utf8")).toBe(broken);
 });

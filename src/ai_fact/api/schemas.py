@@ -123,6 +123,10 @@ class DraftRow(BaseModel):
     patched: bool | None
     created: str
     uses: int
+    days: int | None = Field(None, description="how many days its moments were seen on (none on older drafts)")
+    again: int | None = Field(
+        None, description="an installed one: how often its mistake was seen again since it was installed"
+    )
 
 
 class Term(Record):
@@ -138,6 +142,15 @@ class Proposal(Record):
     targets: list[str]
     status: str
     reason: str | None = None
+
+
+class Rule(Record):
+    """A one-line rule discovery offered, for every task or for one playbook this app made."""
+
+    id: str | None = None
+    rule: str | None = None
+    where: str | None = None
+    status: str | None = None
 
 
 class LastJobs(BaseModel):
@@ -156,6 +169,8 @@ class PlaybooksOverview(BaseModel):
     installed: list[DraftRow]
     terms: list[Term]
     glossary: list[Term]
+    rules: list[Rule]
+    rules_in_use: list[Rule]
     proposals: list[Proposal]
     last: LastJobs
     schedule: dict[str, Literal["on", "written", "off"]]

@@ -14,17 +14,17 @@ import pytest
 
 from ai_fact import paths
 from ai_fact import playbooks as pb
-from tests.fakes.jobs import JobClaude, Moment, ids, moments
+from tests.fakes.jobs import JobClaude, Moment, ids, moments, stuck
 from tests.fakes.sessions import bystanders, session
 
 
 @pytest.fixture
 def logs(hand_made: Path) -> Path:
-    """Two people correct the same cron mistake; a headless run and turns nobody typed must not count."""
+    """Two people correct the same cron mistake, a day apart; a headless run and turns nobody typed must not count."""
     p = paths.projects_dir() / "p"
     p.mkdir(parents=True)
     (p / "a.jsonl").write_text(session("sessa", "ran the cron"))
-    (p / "b.jsonl").write_text(session("sessb", "kicked off the cron job"))
+    (p / "b.jsonl").write_text(session("sessb", "kicked off the cron job", day="2099-01-02"))
     (p / "c.jsonl").write_text(session("headless", "ran the cron", entrypoint="sdk-cli"))  # a claude -p run
     (p / "d.jsonl").write_text(bystanders())
     return p
@@ -71,7 +71,7 @@ def test_scan_finds_each_pushback_and_question_a_person_typed(logs: Path) -> Non
 def test_scan_counts_each_skill_use(logs: Path) -> None:
     state: dict[str, Any] = {}
     pb.scan(state)
-    assert state["usage"]["airflow-trigger"] == ["2099-01-01", "2099-01-01"], state["usage"]
+    assert sorted(state["usage"]["airflow-trigger"]) == ["2099-01-01", "2099-01-02"], state["usage"]
 
 
 def test_a_second_scan_reads_only_whats_new(logs: Path) -> None:
@@ -260,6 +260,53 @@ def test_a_moment_that_never_recurs_expires_after_30_days() -> None:
     pb.dump("moments.json", [old | {"task": "t", "agent": "a", "person": "p", "after": ""}])
     pb.discover()
     assert [m["status"] for m in moments()] == ["expired"]
+
+
+# ---------- a cause recurs once it is seen on 2 days, in this machine's time zone ----------
+
+
+def one_cause(ms: list[Moment]) -> list[dict[str, Any]]:
+    return [{"name": "use the dag", "kind": "playbook", "stuck": "runs cron", "ids": [m["id"] for m in ms]}]
+
+
+@pytest.mark.usefixtures("tokyo")
+def test_moments_on_one_local_day_are_not_drafted_however_many_sessions_and_stay_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 01:00, 12:00 and 23:00 on Jan 1 in Tokyo, in 3 sessions; the first is still Dec 31 in UTC
+    pb.dump(
+        "moments.json",
+        [stuck("m1", "2098-12-31T16:00:00Z"), stuck("m2", "2099-01-01T03:00:00Z"), stuck("m3", "2099-01-01T14:00:00Z")],
+    )
+    fake = JobClaude(one_cause)
+    monkeypatch.setattr(pb, "claude", fake)
+    pb.discover()
+    assert fake.calls == [pb.GROUPS], "grouped, and nothing drafted"
+    assert pb.summary()["drafts"] == []
+    assert [m["status"] for m in moments()] == ["open"] * 3, "it waits for a second day"
+
+
+@pytest.mark.usefixtures("tokyo")
+def test_a_cause_seen_on_two_local_days_is_drafted_even_in_one_session_and_records_its_days(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pb.dump("moments.json", [stuck("m1", "2099-01-01T01:00:00Z", "s1"), stuck("m2", "2099-01-02T01:00:00Z", "s1")])
+    monkeypatch.setattr(pb, "claude", JobClaude(one_cause))
+    pb.discover()
+    [d] = pb.summary()["drafts"]
+    assert (d["slug"], d["seen"], d["days"], d["sessions"]) == ("use-the-dag", 2, 2, 1), d
+    assert pb.load("drafts.json", {})["use-the-dag"]["days"] == 2
+    assert "draft: use-the-dag (2x on 2 days): runs cron" in capsys.readouterr().out
+    assert [m["status"] for m in moments()] == ["draft:use-the-dag"] * 2
+
+
+@pytest.mark.usefixtures("tokyo")
+def test_two_moments_an_hour_apart_across_local_midnight_are_two_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 23:30 on Jan 1 and 00:30 on Jan 2 in Tokyo, both on Jan 1 in UTC
+    pb.dump("moments.json", [stuck("m1", "2099-01-01T14:30:00Z", "s1"), stuck("m2", "2099-01-01T15:30:00Z", "s1")])
+    monkeypatch.setattr(pb, "claude", JobClaude(one_cause))
+    pb.discover()
+    assert [(d["slug"], d["days"]) for d in pb.summary()["drafts"]] == [("use-the-dag", 2)]
 
 
 # ---------- install / discard ----------

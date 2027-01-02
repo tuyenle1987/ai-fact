@@ -226,6 +226,50 @@ runner also mirrors each playbook's report in. Any agent — or you, via Main Ha
 or `ai-fact knowledge search "<query>"` — searches the whole thing at once (semantic when the
 embedder is on). This is how an agent reuses what the playbooks have indexed.
 
+## Playbook discovery
+
+Discovery (Main Hall → Playbooks → **▶ Discover now**, or every day once the schedule is on) reads
+your Claude Code session logs and keeps each moment the agent got stuck: you pushed back, or it had
+to ask. It asks Claude to group those moments by cause. A cause becomes a draft playbook, a glossary
+word or a one-line rule only once its moments fall on **2 different days**, in this machine's time
+zone. A cause seen on one day, however many times, waits for a later run.
+
+A **rule** is one plain line on what to do instead, with the moment it came from. It goes to one
+of two places:
+
+- **One playbook this app made**, when the lesson is about one kind of job. Apply adds the line to
+  that playbook's "Learned from runs" section. Apply refuses if the playbook changed after the rule
+  was offered, is gone, or no longer carries this app's marker.
+- **Every task**, when the lesson can go wrong on any kind of work. Apply writes the line into
+  `~/.claude/CLAUDE.md`, which Claude Code reads on every task.
+
+A rule is not offered when it names a playbook this app did not make or one that is not installed,
+or when the same rule is already waiting, in use, or in that playbook. Its moments wait for a later
+run, unless a skill already covers their cause: then they count as covered by it, as they would
+with no rule.
+
+In `~/.claude/CLAUDE.md` this app writes only between its two marker lines,
+`<!-- ai-fact lessons: start -->` and `<!-- ai-fact lessons: end -->`: the heading
+`## Lessons from your sessions (ai-fact)` and one `- ` line per rule in use. The first Apply adds
+the block at the end of the file after one blank line (and first a newline, if the file does not
+end with one), or makes the file if there is none. No other byte outside the markers changes. If a
+marker is missing, doubled or out of order, Apply and Remove refuse and change nothing: fix the
+markers by hand. Before each write, the old file is copied to `backups/` in the data dir, with the
+time in its name. A symlinked `CLAUDE.md` stays a link: the file it points to is written, and keeps
+its mode. **Remove**, under Rules in use, takes a rule out. When the last one goes, the block goes
+too. So does the blank line added before it, if nothing above the block changed since the first
+Apply, so a file you did not edit is as it was before the first Apply, byte for byte. Lines you
+added below the block stay. If you edited above the block or moved it, that blank line stays, and
+none of your lines is touched. A file this app made is deleted when nothing else is in it.
+
+After a fix, discovery counts how often the mistake comes back. Moments that repeat the mistake an
+applied rule was for count for that rule and start no new group. Moments on 2 days that a playbook
+installed from discovery already covers count for that playbook. Only moments after the rule was
+applied, or the playbook installed, count. Rules in use shows "seen again N× since, last
+<date>" or "not seen again since", and the library shows "seen again N× since installed" or
+"not seen again since installed" for a playbook from discovery. A playbook installed by an older
+version of ai-fact shows no count, as nothing was counted for it.
+
 ## Playbook library
 
 Main Hall → Playbooks opens on the **library**: every playbook in `~/.claude/skills`, whoever

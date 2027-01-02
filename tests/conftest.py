@@ -1,8 +1,9 @@
 """Every test runs in a sandbox: a tmp HOME, a tmp AI_FACT_HOME, and the fake claude on AI_FACT_CLAUDE.
 
-Guards fail a test that changes the real HOME's ~/.claude/skills, ~/.claude/agents or ~/Library/LaunchAgents,
-or that would start a claude outside its own folder. launchctl, curl and the browser are fakes on PATH, and a
-claude and a curl that refuse to run come right after them, so a shell that misses a fake stops there.
+Guards fail a test that changes the real HOME's ~/.claude/skills, ~/.claude/agents, ~/.claude/CLAUDE.md or
+~/Library/LaunchAgents, or that would start a claude outside its own folder. launchctl, curl and the browser are
+fakes on PATH, and a claude and a curl that refuse to run come right after them, so a shell that misses a fake
+stops there.
 """
 
 import json
@@ -10,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +22,12 @@ import pytest
 from ai_fact import memory
 
 REAL_HOME = Path(os.path.expanduser("~"))  # read at import, before any test points HOME elsewhere
-GUARDED = (REAL_HOME / ".claude" / "skills", REAL_HOME / ".claude" / "agents", REAL_HOME / "Library" / "LaunchAgents")
+GUARDED = (
+    REAL_HOME / ".claude" / "skills",
+    REAL_HOME / ".claude" / "agents",
+    REAL_HOME / "Library" / "LaunchAgents",
+    REAL_HOME / ".claude" / "CLAUDE.md",  # a file: snapshot sees its mtime
+)
 # Claude Code syncs claude.ai skills into skills/synced/ by itself, mid-run; no test installs a slug named synced
 UNGUARDED = {GUARDED[0] / "synced"}
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fakes" / "fake_claude.py"
@@ -176,6 +183,20 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Sandbox
     # a refusal the code under test caught and went on from fails the test here
     hit = box.refused + (refused_log.read_text().split() if refused_log.exists() else [])
     assert not hit, f"this test tried to run a claude or curl outside its folder: {hit}"
+
+
+@pytest.fixture
+def tokyo() -> Iterator[None]:
+    """This machine's local time zone is Asia/Tokyo for the test: UTC+9 all year, so local midnight is 15:00 UTC."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Tokyo"
+    time.tzset()
+    yield
+    if old is None:
+        del os.environ["TZ"]
+    else:
+        os.environ["TZ"] = old
+    time.tzset()
 
 
 HAND_MADE = "---\nname: hand-made\ndescription: mine\n---\nby hand\n"

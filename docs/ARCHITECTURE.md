@@ -360,6 +360,49 @@ gives one SKILL.md by the slug the library lists, its folder's name as it is, as
 `ai-fact playbooks read <slug>` takes it too, or a 404 for an unknown slug or one whose SKILL.md
 resolves outside the skills folder, as the runner refuses a skillPath there.
 
+## Playbook discovery
+
+`ai-fact playbooks discover` (`playbooks.py`) scans the session logs into `playbooks/moments.json`
+and sends the newest open moments to one grouping call. That call also gets the installed playbooks
+this app made (a SKILL.md with the marker, that no run-spec or the glossary rewrites) and the
+applied rules, by id. A group whose `repeat_of` names an applied rule marks its moments
+`again:<id>` and adds the local date of each one after the rule's `applied_at` to that rule's
+`again`, whatever day they fall on. Any other group goes on only when its moments' times fall on 2
+or more dates in this machine's time zone; a draft records how many as `days`.
+
+A group of kind `rule`, or a `covered_by` group that names a playbook this app made and carries a
+rule, becomes a record in `playbooks/rules.json`: id, rule, example, where (`every task` or a
+playbook's slug), ids, days, status (proposed, applied, dismissed or removed), at, applied_at, again,
+and for a playbook's rule `base`, the sha256 of its SKILL.md when offered. Its moments are marked
+`rule:<id>`. It is not offered when it has no rule, when `where` names no playbook, one that is not
+installed, one a workflow or watcher writes, or one this app did not make, or when the same text
+(ignoring case) is already proposed or applied, or already a line of that playbook. Then the
+moments of a group with no `covered_by` stay open, and a `covered_by` group's are marked
+`covered:<slug>`, as with no rule. A `covered_by` group also adds to the covered draft's `again`
+when that draft was installed with a count (Install sets `again`), for its moments after
+`installed_at`.
+
+The clicks are three more actions of `POST /api/playbooks/act`: `apply-rule`, `dismiss-rule` and
+`remove-rule`. Apply for a playbook checks its marker again, then goes through `learn()`, the path a
+meeting's change takes, so it refuses a playbook that changed since `base`. Apply for every task,
+and Remove, rebuild this app's block in `~/.claude/CLAUDE.md` (`write_lessons()`) from the applied
+every-task rules, as bytes. A marker is a whole line; any markers but none, or one start before one
+end, are refused. `playbooks/claude-md.json` keeps what the first write added before the block (a
+blank line, after a newline when the file had no last one), the sha256 of every byte above the
+block then, and whether this app made the file. Removing the last rule takes out the marker lines
+and what is between them. What was added before them goes too only while that sha256 still
+matches, and a newline it added to end the person's last line stays when a line follows the
+block. So a file not edited since comes back byte for byte (one this app made and nobody added to
+is deleted), and a moved block or an edit above it changes no byte of the person's. The path is
+resolved first, so a symlink's target is written. Each
+write copies the old file, if any, to `backups/CLAUDE-<YYYYmmdd-HHMMSS-micro>.md` in the data dir, writes a
+temp file in the same folder with the old mode, and `os.replace`s it in. A write that would change
+no byte does nothing.
+
+`GET /api/playbooks` adds `rules` (proposed) and `rules_in_use` (applied). A draft row carries
+`days` when it has them, and an installed row `again`, how many times its mistake was seen since,
+when it was installed with a count.
+
 ## The page
 
 `web/` builds with Vite into one self-contained `src/ai_fact/static/index.html` (`npm run build`

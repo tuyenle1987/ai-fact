@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { diffHtml, esc, slug, ticketKey } from "../src/helpers";
+import { describe, expect, it, vi } from "vitest";
+import { diffHtml, esc, slug, ticketKey, toast } from "../src/helpers";
 import { effortFor, effortOpts, modelLine } from "../src/models";
 import slugCases from "../../tests/slug_cases.json";
 
@@ -23,6 +23,26 @@ describe("helpers", () => {
     expect(ticketKey("look at PROJ-1234 then PROJ-9")).toBe("PROJ-1234");
     expect(ticketKey("AB2-77")).toBe("AB2-77");
     expect(ticketKey("no key here")).toBe("");
+  });
+
+  it("toast shows a short word for 1.4 s, and a refusal's whole sentence long enough to read it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    document.body.innerHTML = '<div class="toast" id="toast"></div>';
+    const shown = () => document.getElementById("toast")?.classList.contains("show");
+    toast("rule applied");
+    vi.advanceTimersByTime(1399);
+    expect(shown()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toBe(false);
+    // 25 words: at 4 words a second, about 6 s to read
+    toast(
+      "✕ ~/.claude/CLAUDE.md has a broken ai-fact lessons block (a marker is missing, doubled or out of order), so nothing was changed: fix its markers by hand",
+    );
+    vi.advanceTimersByTime(6500);
+    expect(shown()).toBe(true);
+    vi.advanceTimersByTime(3500);
+    expect(shown()).toBe(false);
+    vi.useRealTimers();
   });
 
   it("diffHtml colors added and removed lines and drops the file headers", () => {

@@ -23,7 +23,8 @@ export function toast(m: string): void {
   t.textContent = m;
   t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => t.classList.remove("show"), 1400);
+  // a refusal is a whole sentence: 50 ms a character gives it about 3 words a second
+  toastTimer = window.setTimeout(() => t.classList.remove("show"), Math.max(1400, 50 * m.length));
 }
 
 // Quotes too: names and targets fill value="..." attributes, where a bare quote would end the attribute.

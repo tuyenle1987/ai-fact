@@ -19,7 +19,7 @@ def test_discover_drafts_a_playbook_and_prune_proposes_removing_it(sandbox: Sand
     projects = paths.projects_dir() / "p"
     projects.mkdir(parents=True)
     (projects / "a.jsonl").write_text(session("sessa", "ran the cron"))
-    (projects / "b.jsonl").write_text(session("sessb", "kicked off the cron job"))
+    (projects / "b.jsonl").write_text(session("sessb", "kicked off the cron job", day="2099-01-02"))
     (paths.skills_dir() / "hand-made").mkdir(parents=True)
     (paths.skills_dir() / "hand-made" / "SKILL.md").write_text(
         "---\nname: hand-made\ndescription: mine\n---\nby hand\n"

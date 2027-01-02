@@ -1,11 +1,11 @@
 """Playbook automation: start with zero playbooks and grow them from real work.
 
-  ai-fact playbooks discover   new stuck moments from Claude Code session logs -> recurring groups ->
-                                 a draft playbook (or glossary term) per group -> tested -> patched once
+  ai-fact playbooks discover   new stuck moments from Claude Code session logs -> groups seen on 2 days ->
+                                 a draft playbook (or glossary term, or one-line rule) per group -> tested -> patched once
   ai-fact playbooks prune      monthly: merge / delete / trim proposals for the playbooks it made
   ai-fact playbooks read <slug>  print a library playbook's SKILL.md: how a workflow step's agent reads one
 
-A person installs drafts and applies proposals from the UI. State: ~/.ai-fact/playbooks/.
+A person installs drafts and applies proposals and rules from the UI. State: ~/.ai-fact/playbooks/.
 """
 
 import contextlib
@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -25,12 +26,16 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 from ai_fact import claude as claude_cmd
 from ai_fact import knowledge, memory, paths
 
 MARK = "<!-- made with ai-fact -->"
+EVERY = "every task"  # where a rule goes when it can go wrong on any work: this app's block in ~/.claude/CLAUDE.md
+START, END = "<!-- ai-fact lessons: start -->", "<!-- ai-fact lessons: end -->"  # that block's two marker lines
+HEADING = "## Lessons from your sessions (ai-fact)"
 MODEL = "opus"
 MAX_DRAFTS = 3  # ponytail: caps a run's cost; groups over the cap are drafted next run
 MAX_MOMENTS = 200  # newest open moments sent to grouping
@@ -73,6 +78,16 @@ def say(tag: str, text: str) -> None:
 
 def now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def local_day(at: str) -> str:
+    """The date of a time in this machine's time zone, whatever UTC offset the time is written with."""
+    return datetime.datetime.fromisoformat(at).astimezone().date().isoformat()
+
+
+def later(at: str, than: str) -> bool:
+    """Is at after than? Each may have its own UTC offset, so they are compared as times, not as text."""
+    return datetime.datetime.fromisoformat(at).astimezone() > datetime.datetime.fromisoformat(than).astimezone()
 
 
 def load(name: str, default: Any) -> Any:
@@ -172,6 +187,12 @@ def skill_owned(slug: str) -> bool:
         return not json.loads(paths.run_spec(slug).read_text()).get("external")
     except Exception:
         return False
+
+
+def made_here(slug: str) -> bool:
+    """Is ~/.claude/skills/<slug>/SKILL.md a playbook this app made: there, and holding this app's marker?"""
+    f = paths.skills_dir() / slug / "SKILL.md"
+    return bool(slug) and f.is_file() and MARK in f.read_text(errors="replace")
 
 
 # ---------- reading session logs ----------
@@ -383,12 +404,16 @@ GROUPS: dict[str, Any] = {
                 "required": ["name", "kind", "stuck", "ids"],
                 "properties": {
                     "name": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["playbook", "term"]},
+                    "kind": {"type": "string", "enum": ["playbook", "term", "rule"]},
                     "stuck": {"type": "string"},
                     "ids": {"type": "array", "items": {"type": "string"}},
                     "covered_by": {"type": "string"},
                     "term": {"type": "string"},
                     "means": {"type": "string"},
+                    "rule": {"type": "string"},
+                    "example": {"type": "string"},
+                    "where": {"type": "string"},
+                    "repeat_of": {"type": "string"},
                 },
             },
         }
@@ -542,6 +567,66 @@ def draft(g: dict[str, Any], ms: list[dict[str, Any]], slug: str) -> tuple[str, 
     return text, tests, bool(failed)
 
 
+def seen_again(rec: dict[str, Any], ms: list[dict[str, Any]], since: str) -> int:
+    """Add to rec's again the local day of each moment after rec[since], when its rule was applied or its playbook
+    installed. Returns how many it added."""
+    days = [local_day(m["at"]) for m in ms if later(m["at"], rec[since])]
+    rec["again"] = sorted([*(rec.get("again") or []), *days])
+    return len(days)
+
+
+def offer(g: dict[str, Any], ms: list[dict[str, Any]], where: str, days: int, ours: Mapping[str, str]) -> bool:
+    """Offer a group's one-line rule for every task, or for one playbook this app made (ours). False when it is not
+    offered: the log says why, and the moments are left as they are (a rule group's stay open; discover then marks a
+    covered group's covered, as with no rule)."""
+    text = " ".join((g.get("rule") or "").split())
+    slug = EVERY if where.strip().lower() == EVERY else slugify(where, "")
+    f = paths.skills_dir() / slug / "SKILL.md"
+    why = ""
+    if not text:
+        why = "it has no rule"
+    elif not slug:
+        why = "it names no playbook"
+    elif slug != EVERY and slug not in ours and not f.exists():
+        why = f"{slug} is not installed"
+    elif slug != EVERY and slug not in ours:
+        why = (
+            f"this app writes {slug} from a workflow or watcher"
+            if generated(slug)
+            else f"{slug} is not a playbook this app made"
+        )
+    old = f.read_text(errors="replace") if slug in ours else ""
+    r: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:10],
+        "rule": text,
+        "example": " ".join((g.get("example") or "").split()),
+        "where": slug,
+        "ids": [m["id"] for m in ms],
+        "days": days,
+        "status": "proposed",
+        "at": now(),
+        "applied_at": None,
+        "again": [],
+    } | ({"base": hashlib.sha256(old.encode()).hexdigest()} if slug in ours else {})
+
+    def add(rs: list[dict[str, Any]]) -> str:
+        if any(x["rule"].casefold() == text.casefold() and x["status"] in ("proposed", "applied") for x in rs):
+            return "it is waiting or in use already"
+        if slug in ours and with_rules(old, f"- {text}") == old:
+            return f"{slug} has it already"
+        rs.append(r)
+        return ""
+
+    why = why or change("rules.json", [], add)
+    if why:
+        log(f"not offered, {why}: {text or g['name']}")
+        return False
+    for m in ms:
+        m["status"] = "rule:" + r["id"]
+    log(f"rule for {slug} ({len(ms)}x on {days} days): {text}")
+    return True
+
+
 # ---------- the two jobs ----------
 
 
@@ -577,7 +662,10 @@ def discover() -> None:
     made = 0
     if len(pool) >= 2:
         log(f"grouping the {len(pool)} newest open moments by cause (a minute or two)")
-        skills = "\n".join(f"- {s['name']}: {s['description'][:150]}" for s in list_skills())
+        found = list_skills()
+        skills = "\n".join(f"- {s['name']}: {s['description'][:150]}" for s in found)
+        ours = {s["slug"]: s["description"] for s in found if made_here(s["slug"]) and not generated(s["slug"])}
+        applied = {r["id"]: r for r in load("rules.json", []) if r.get("status") == "applied"}
         groups = claude(
             "Moments where an AI agent doing real work got stuck: a person pushed back on it (corrected), or it "
             "had to ask (asked). Each line: [id] date session (kind) | task | agent said | person said.\n\n"
@@ -586,9 +674,23 @@ def discover() -> None:
             "- kind playbook: written steps or checks would have prevented it.\n"
             "- kind term: a vocabulary mix-up (a team's word means one specific thing in the system); set term "
             "(the word people used) and means (what it really maps to).\n"
-            "- covered_by: an installed skill below that already covers it, else empty.\n"
+            "- kind rule: one short line would have prevented it. Set rule (one line, in plain words: what to do "
+            "instead), example (one sentence: the moment it came from and what the person said) and where: "
+            '"every task", or the slug of ONE installed playbook this app made (listed below). "every task" is only '
+            "for a lesson that can go wrong on any kind of work; a lesson for one kind of job goes to that job's "
+            "playbook; if no installed playbook this app made fits a one-job lesson, use kind playbook.\n"
+            "- covered_by: an installed skill below that already covers it, else empty. When that is a playbook "
+            "this app made, you may also set rule and example: a line to add to it.\n"
+            "- repeat_of: when these moments are the mistake an applied rule below was for, happening again, that "
+            "rule's id, else empty.\n"
             "- name: short kebab-case job name. stuck: one plain sentence on what keeps going wrong.\n\n"
-            f"Installed skills:\n{skills}\n\nMoments:\n" + "\n".join(line(m) for m in pool),
+            f"Installed skills:\n{skills}\n\n"
+            "Playbooks this app made (slug: when to use it):\n"
+            + ("\n".join(f"- {s}: {d[:150]}" for s, d in ours.items()) or "(none)")
+            + "\n\nApplied rules (id: rule):\n"
+            + ("\n".join(f"- {i}: {r['rule']}" for i, r in applied.items()) or "(none)")
+            + "\n\nMoments:\n"
+            + "\n".join(line(m) for m in pool),
             system=ONLY_JSON,
             schema=GROUPS,
             tag="group",
@@ -596,13 +698,32 @@ def discover() -> None:
         byid = {m["id"]: m for m in pool}
         for g in sorted(groups, key=lambda g: -len(g["ids"])):
             ms = [byid[i] for i in dict.fromkeys(g["ids"]) if i in byid]
-            sessions = len({m["session"] for m in ms})
-            if sessions < 2 and len(ms) < 3:
-                continue  # not recurring yet: stays open for later runs
-            if g.get("covered_by"):
-                log(f"covered: {g['name']} -> already in {g['covered_by']} ({len(ms)}x)")
+            r = applied.get(g.get("repeat_of") or "")
+            if r:  # the mistake an applied rule was for, again: it counts for that rule and forms no group
+                n = change(
+                    "rules.json",
+                    [],
+                    lambda rs, i=r["id"], ms=ms: sum(seen_again(x, ms, "applied_at") for x in rs if x["id"] == i),
+                )
                 for m in ms:
-                    m["status"] = "covered:" + g["covered_by"]
+                    m["status"] = "again:" + r["id"]
+                log(f"seen again {n}x since it was applied: {r['rule']}")
+                continue
+            sessions = len({m["session"] for m in ms})
+            days = len({local_day(m["at"]) for m in ms})
+            if days < 2:
+                continue  # seen on one day so far: stays open for later runs
+            if g.get("covered_by"):
+                c = g["covered_by"]
+                # a playbook installed from discovery, with a count: its mistake came back
+                if "again" in drafts.get(c, {}) and drafts[c]["status"] == "installed":
+                    n = change("drafts.json", {}, lambda d, c=c, ms=ms: seen_again(d[c], ms, "installed_at"))
+                    log(f"  seen again {n}x since {c} was installed")
+                if g.get("rule") and slugify(c, "") in ours and offer(g, ms, c, days, ours):
+                    continue
+                log(f"covered: {g['name']} -> already in {c} ({len(ms)}x)")
+                for m in ms:
+                    m["status"] = "covered:" + c
                 continue
             if g["kind"] == "term":
                 term = {
@@ -619,13 +740,16 @@ def discover() -> None:
                     m["status"] = "term"
                 log(f"term: {g.get('term') or g['name']} -> {g.get('means', '')} ({len(ms)}x)")
                 continue
+            if g["kind"] == "rule":
+                offer(g, ms, g.get("where") or "", days, ours)
+                continue
             if made >= MAX_DRAFTS:
                 log(f"later: {g['name']} ({len(ms)}x) waits for the next run (cap {MAX_DRAFTS} drafts a run)")
                 continue
             slug = slugify(g["name"])
             while slug in drafts or (paths.skills_dir() / slug).exists():
                 slug += "-2"
-            log(f"draft: {slug} ({len(ms)}x in {sessions} sessions): {g['stuck']}")
+            log(f"draft: {slug} ({len(ms)}x on {days} days): {g['stuck']}")
             try:
                 text, tests, patched = draft(g, ms, slug)
             except Exception as e:  # one bad draft shouldn't stop the rest
@@ -639,6 +763,7 @@ def discover() -> None:
                 "stuck": g["stuck"],
                 "ids": [m["id"] for m in ms],
                 "sessions": sessions,
+                "days": days,
                 "tests": tests,
                 "patched": patched,
                 "created": now(),
@@ -717,6 +842,7 @@ def prune() -> None:
 
 def summary() -> dict[str, Any]:
     st, drafts, terms = load("state.json", {}), load("drafts.json", {}), load("terms.json", [])
+    rules = load("rules.json", [])
     month = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
 
     def row(s: str, d: dict[str, Any]) -> dict[str, Any]:
@@ -731,13 +857,20 @@ def summary() -> dict[str, Any]:
             "patched": d.get("patched"),
             "created": d["created"],
             "uses": sum(x >= month for x in st.get("usage", {}).get(s, [])),
+            **({"days": d["days"]} if "days" in d else {}),  # a draft from before the 2-day rule has none
         }
 
     return {
         "drafts": [row(s, d) for s, d in drafts.items() if d["status"] in ("ready", "needs review")],
-        "installed": [row(s, d) for s, d in drafts.items() if d["status"] == "installed"],
+        "installed": [
+            row(s, d) | ({"again": len(d["again"])} if "again" in d else {})  # none: installed before it was counted
+            for s, d in drafts.items()
+            if d["status"] == "installed"
+        ],
         "terms": [t for t in terms if t["status"] == "proposed"],
         "glossary": [t for t in terms if t["status"] == "added"],
+        "rules": [r for r in rules if r["status"] == "proposed"],
+        "rules_in_use": [r for r in rules if r["status"] == "applied"],
         "proposals": [p for p in load("proposals.json", []) if p["status"] == "open"],
         "last": {"discover": st.get("last_discover"), "prune": st.get("last_prune")},
     }
@@ -772,6 +905,58 @@ def write_glossary(terms: list[dict[str, Any]]) -> None:
         + "\n".join(f"- **{t['term']}** means {t['means']}" for t in added)
         + f"\n\n{MARK}\n"
     )
+
+
+BROKEN = (
+    "~/.claude/CLAUDE.md has a broken ai-fact lessons block (a marker is missing, doubled or out of order), so nothing "
+    "was changed: fix its markers by hand"
+)
+MARKERS = re.compile(rb"^(" + re.escape(START.encode()) + rb"|" + re.escape(END.encode()) + rb")\r?$", re.M)
+
+
+def write_lessons(rules: list[dict[str, Any]]) -> str | None:
+    """Rebuild this app's block in ~/.claude/CLAUDE.md from the rules in use for every task. With none, its lines go,
+    and the blank line added before it too while every byte above the block is as this app left it: a moved block
+    or an edit above it keeps each byte outside the markers. Returns an error, or None."""
+    f = Path(os.path.realpath(paths.claude_md()))  # a symlink's target is written, and the link stays
+    old = f.read_bytes() if f.exists() else None
+    text, st = old or b"", load("claude-md.json", {})
+    marks = list(MARKERS.finditer(text))
+    if [m.group(1) for m in marks] not in ([], [START.encode(), END.encode()]):
+        return BROKEN
+    lines = [f"- {r['rule']}" for r in rules if r["status"] == "applied" and r["where"] == EVERY]
+    lessons = "\n".join([START, HEADING, *lines, END]).encode()
+    new, keep = text, st
+    if marks and lines:
+        new = text[: marks[0].start()] + lessons + text[marks[1].end() :]
+    elif marks:
+        head, rest = text[: marks[0].start()], text[marks[1].end() :].removeprefix(b"\n")
+        lead = st.get("lead", "").encode()
+        if hashlib.sha256(head).hexdigest() == st.get("above"):  # all above as this app left it: the lead is its own
+            head = head[: len(head) - len(lead[-1:] if rest else lead)]  # a line below keeps the newline it needs
+        new, keep = head + rest, {}
+    elif lines:  # after one blank line, and first a newline if the file doesn't end with one
+        lead = b"" if not text else b"\n" if text.endswith(b"\n") else b"\n\n"
+        new = text + lead + lessons + b"\n"
+        keep = {"lead": lead.decode(), "above": hashlib.sha256(text + lead).hexdigest(), "created": old is None}
+    if new == text:
+        return None
+    if old is not None:
+        paths.backups_dir().mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, paths.backups_dir() / datetime.datetime.now().strftime("CLAUDE-%Y%m%d-%H%M%S-%f.md"))
+    if not new and st.get("created"):  # this app made the file, and nothing else was put in it
+        f.unlink()
+    else:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.{uuid.uuid4().hex}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if old is not None else 0o666)
+        with os.fdopen(fd, "wb") as out:  # private until it holds the text, then the old file's mode
+            out.write(new)
+            if old is not None:
+                os.fchmod(fd, stat.S_IMODE(f.stat().st_mode))
+        os.replace(tmp, f)
+    dump("claude-md.json", keep)
+    return None
 
 
 def archive(slug: str) -> None:
@@ -990,9 +1175,9 @@ def save_facts(facts: Sequence[Mapping[str, Any]], wf: str, key: str) -> list[st
     return saved
 
 
-def learn(p: dict[str, Any]) -> str | None:
-    """Approve a meeting's change: write exactly the diff the person saw. Refused if the playbook changed since
-    the meeting, since the diff would no longer be what gets written. Returns an error, or None."""
+def learn(p: dict[str, Any], by: str = "meeting") -> str | None:
+    """Approve a meeting's change, or a rule a discovery run offered: write exactly the diff the person saw. Refused
+    if the playbook changed since, as the diff would no longer be what gets written. Returns an error, or None."""
     s = p["targets"][0]
     f = paths.skills_dir() / s / "SKILL.md"
     if generated(s):
@@ -1001,14 +1186,15 @@ def learn(p: dict[str, Any]) -> str | None:
         return f"~/.claude/skills/{s}/ holds files made outside this app"
     old = f.read_text(errors="replace") if f.exists() else ""
     if hashlib.sha256(old.encode()).hexdigest() != p.get("base"):
-        return f"{s} changed after this meeting, so this isn't the change shown here. Dismiss it: a later meeting can propose it again"
+        return f"{s} changed after this {by}, so this isn't the change shown here. Dismiss it: a later {by} can propose it again"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(with_rules(old or new_skill(s, p.get("description") or s), p["rules"]))
     return None
 
 
 def act(action: str, ident: str) -> dict[str, Any]:
-    """install / discard a draft, add / drop a term, apply / dismiss a pruning proposal."""
+    """install / discard a draft, add / drop a term, apply / dismiss a pruning proposal, apply / dismiss / remove a
+    one-line rule."""
     with locked():
         return _act(action, ident)
 
@@ -1026,7 +1212,7 @@ def _act(action: str, ident: str) -> dict[str, Any]:
             f = paths.skills_dir() / ident / "SKILL.md"
             kept = "\n".join(learned_rules(f.read_text(errors="replace"))) if f.exists() else ""  # approved rules stay
             f.write_text(with_rules((paths.playbooks_dir() / "drafts" / ident / "SKILL.md").read_text(), kept))
-            d.update(status="installed", installed_at=now())
+            d.update(status="installed", installed_at=now(), again=[])  # its mistake is counted from now on
         else:
             d["status"] = "discarded"
         dump("drafts.json", drafts)
@@ -1075,6 +1261,29 @@ def _act(action: str, ident: str) -> dict[str, Any]:
             dump("drafts.json", drafts)
         p["status"] = "applied" if action == "apply" else "dismissed"
         dump("proposals.json", props)
+        return {"ok": True}
+    if action in ("apply-rule", "dismiss-rule", "remove-rule"):
+        rules = load("rules.json", [])
+        want = "applied" if action == "remove-rule" else "proposed"
+        r = next((x for x in rules if x["id"] == ident and x["status"] == want), None)
+        if not r or (action == "remove-rule" and r["where"] != EVERY):  # a playbook's rule is in that playbook
+            return {"ok": False, "error": "no such rule"}
+        r["status"] = {"apply-rule": "applied", "dismiss-rule": "dismissed", "remove-rule": "removed"}[action]
+        err = None
+        if action == "apply-rule":
+            r["applied_at"] = now()
+        if action == "apply-rule" and r["where"] != EVERY:
+            s = r["where"]
+            err = (
+                learn({"targets": [s], "base": r.get("base"), "rules": f"- {r['rule']}"}, by="discovery run")
+                if made_here(s)
+                else f"{s} is gone, or is no longer a playbook this app made, so the rule was not added"
+            )
+        elif action != "dismiss-rule":
+            err = write_lessons(rules)
+        if err:
+            return {"ok": False, "error": err}
+        dump("rules.json", rules)
         return {"ok": True}
     return {"ok": False, "error": f"unknown action {action}"}
 

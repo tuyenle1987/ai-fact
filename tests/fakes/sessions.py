@@ -15,14 +15,14 @@ def text(t: str) -> list[dict[str, str]]:
     return [{"type": "text", "text": t}]
 
 
-def entry(kind: str, content: Any, n: int, session: str, **kw: Any) -> str:
-    """One log line, compact like Claude Code writes it."""
+def entry(kind: str, content: Any, n: int, session: str, *, day: str = "2099-01-01", **kw: Any) -> str:
+    """One log line, compact like Claude Code writes it, at 10:xx UTC on day."""
     role = "assistant" if kind == "assistant" else "user"
     line = {
         "type": kind,
         "uuid": f"{session}-{n:04d}-uuid",
         "sessionId": session,
-        "timestamp": f"2099-01-01T10:{ORDER.index(n):02d}:00Z",
+        "timestamp": f"{day}T10:{ORDER.index(n):02d}:00Z",
         "entrypoint": "cli",
         "message": {"role": role, "content": content},
         **kw,
@@ -30,14 +30,15 @@ def entry(kind: str, content: Any, n: int, session: str, **kw: Any) -> str:
     return json.dumps(line, separators=(",", ":")) + "\n"
 
 
-def session(name: str, mistake: str, **kw: Any) -> str:
-    """A person corrects the agent in two messages in a row, then answers its question; it uses a skill."""
+def session(name: str, mistake: str, *, day: str = "2099-01-01", **kw: Any) -> str:
+    """A person corrects the agent in two messages in a row, then answers its question; it uses a skill. All on day."""
     question = {
         "type": "tool_use",
         "id": "q1",
         "name": "AskUserQuestion",
         "input": {"questions": [{"question": "Which repo?"}]},
     }
+    kw["day"] = day
     return "".join(
         [
             entry("user", "deploy the fix", 1, name, **kw),

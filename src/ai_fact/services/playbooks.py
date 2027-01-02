@@ -32,7 +32,7 @@ def view(slug: str) -> dict[str, Any]:
 
 
 def act(action: str, ident: str) -> dict[str, Any]:
-    """install / discard a draft, add / drop a term, apply / dismiss a proposal."""
+    """install / discard a draft, add / drop a term, apply / dismiss a proposal, apply / dismiss / remove a rule."""
     done = playbooks.act(action, ident)
     with contextlib.suppress(Exception):  # the library is a cache: its failure never fails the click
         library.refresh(force=True)  # what the click wrote or archived is in the library at once

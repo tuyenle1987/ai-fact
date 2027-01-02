@@ -155,6 +155,20 @@ export interface Draft {
   total: number;
   patched: boolean | null;
   uses: number;
+  days?: number; // how many days its moments were seen on: none on a draft from before that rule
+  again?: number; // an installed one: how often its mistake was seen again since (none: installed before counting)
+}
+
+// A one-line rule discovery offered: where is "every task" (this app's block in ~/.claude/CLAUDE.md) or a playbook's slug
+export interface Rule {
+  id: string;
+  rule: string;
+  example?: string;
+  where: string;
+  ids: string[];
+  days: number;
+  applied_at?: string | null;
+  again?: string[]; // the local day of each time its mistake was seen again after it was applied
 }
 
 export interface Term {
@@ -181,6 +195,8 @@ export interface PlaybooksOverview {
   drafts: Draft[];
   installed: Draft[];
   terms: Term[];
+  rules?: Rule[];
+  rules_in_use?: Rule[];
   proposals: Proposal[];
   last: { discover?: { at: string; moments: number; drafts: number; cost: number } | null };
   schedule: Record<string, string>;

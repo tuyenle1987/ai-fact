@@ -15,7 +15,12 @@ from ai_fact.library import NotFound
 from ai_fact.services import playbooks
 
 router = APIRouter(route_class=CompatRoute, tags=["playbooks"])
-ActBody = Annotated[Any, Body(description="{action: install, discard, add-term, drop-term, apply or dismiss; id}")]
+ActBody = Annotated[
+    Any,
+    Body(
+        description="{action: install, discard, add-term, drop-term, apply, dismiss, apply-rule, dismiss-rule or remove-rule; id}"
+    ),
+]
 
 
 @router.get("/api/playbooks", response_model=PlaybooksOverview)

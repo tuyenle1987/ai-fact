@@ -26,6 +26,21 @@ def ids(ms: list[Moment], kind: str) -> list[str]:
     return [m["id"] for m in ms if m["kind"] == kind]
 
 
+def stuck(i: str, at: str, session: str = "") -> Moment:
+    """An open pushback as discovery saves it, at `at`. Each has its own agent reply, so none merge."""
+    return {
+        "id": i,
+        "at": at,
+        "session": session or f"s-{i}",
+        "kind": "corrected",
+        "task": "ship the fix",
+        "agent": f"Done, reply {i}.",
+        "person": "no, use the DAG",
+        "after": "",
+        "status": "open",
+    }
+
+
 def recurring_cron(ms: list[Moment]) -> list[dict[str, Any]]:
     """The old fake's groups: the pushbacks share one cause; one question alone is not drafted yet."""
     return [
@@ -35,11 +50,12 @@ def recurring_cron(ms: list[Moment]) -> list[dict[str, Any]]:
 
 
 class JobClaude:
-    """Records the schema of every call; `fail_on` makes the call whose prompt holds it raise."""
+    """Records the schema and the prompt of every call; `fail_on` makes the call whose prompt holds it raise."""
 
     def __init__(self, groups: Callable[[list[Moment]], list[dict[str, Any]]] = recurring_cron) -> None:
         self.groups = groups
         self.calls: list[Any] = []
+        self.prompts: list[str] = []
         self.fail_on = ""
 
     def __call__(
@@ -51,6 +67,7 @@ class JobClaude:
         tag: str | None = None,
     ) -> Any:
         self.calls.append(schema)
+        self.prompts.append(prompt)
         if schema is pb.GROUPS:
             return {"groups": self.groups(moments())}
         if self.fail_on and self.fail_on in prompt:

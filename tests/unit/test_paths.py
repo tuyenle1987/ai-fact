@@ -37,6 +37,7 @@ def test_data_files_live_in_the_data_dir(sandbox: Sandbox) -> None:
     assert paths.locks_dir() == d / "runs" / "locks"
     assert paths.report_file("w", "20990101T000000") == d / "logs" / "w-20990101T000000.md"
     assert paths.playbooks_dir() == d / "playbooks"
+    assert paths.backups_dir() == d / "backups"
     assert paths.db_file() == d / "index.db"
 
 
@@ -72,6 +73,7 @@ def test_db_and_model_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 def test_claude_folders_follow_home_at_call_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     assert paths.skills_dir() == tmp_path / ".claude" / "skills"
+    assert paths.claude_md() == tmp_path / ".claude" / "CLAUDE.md"
     assert paths.agents_dir() == tmp_path / ".claude" / "agents"
     assert paths.projects_dir() == tmp_path / ".claude" / "projects"
     assert paths.launch_agents_dir() == tmp_path / "Library" / "LaunchAgents"

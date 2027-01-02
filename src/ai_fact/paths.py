@@ -138,8 +138,13 @@ def bin_dir() -> Path:
 
 
 def playbooks_dir() -> Path:
-    """State of the playbook automation: moments, drafts, proposals, terms."""
+    """State of the playbook automation: moments, drafts, proposals, terms, rules."""
     return data_dir() / "playbooks"
+
+
+def backups_dir() -> Path:
+    """A copy of ~/.claude/CLAUDE.md from before each time this app wrote it."""
+    return data_dir() / "backups"
 
 
 def db_file() -> Path:
@@ -165,6 +170,12 @@ def claude_dir() -> Path:
 
 def skills_dir() -> Path:
     return claude_dir() / "skills"
+
+
+def claude_md() -> Path:
+    """What Claude Code reads on every task. This app writes only its own block there, two marker lines and what is
+    between them, and the blank line it puts before the block (playbooks.write_lessons)."""
+    return claude_dir() / "CLAUDE.md"
 
 
 def agents_dir() -> Path:

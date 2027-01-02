@@ -71,6 +71,8 @@ def test_before_discovery_has_run_the_screen_is_empty(api: TestClient) -> None:
         "installed": [],
         "terms": [],
         "glossary": [],
+        "rules": [],
+        "rules_in_use": [],
         "proposals": [],
         "last": {"discover": None, "prune": None},
         "schedule": NOT_SCHEDULED,
@@ -103,12 +105,59 @@ def test_the_screen_shows_what_discovery_and_pruning_made(api: TestClient, hand_
         "installed": [{**ROW, "slug": "old-one", "status": "installed", "uses": 1}],  # used once in 30 days
         "terms": [terms[0]],
         "glossary": [terms[1]],
+        "rules": [],
+        "rules_in_use": [],
         "proposals": [proposals[0], proposals[2]],  # every field a proposal carries
         "last": {"discover": {"at": "2099", "drafts": 1}, "prune": None},
         "schedule": NOT_SCHEDULED,
         "skills": [{"slug": "hand-made", "name": "hand-made", "description": "mine"}],
         "running": False,
     }
+
+
+def test_the_screen_shows_the_days_a_draft_was_seen_on_the_rules_and_what_was_seen_again(api: TestClient) -> None:
+    again = ["2099-01-04", "2099-01-05"]
+    write(
+        "drafts.json",
+        {"use-airflow": {**DRAFT, "days": 2}, "old-one": {**DRAFT, "status": "installed", "again": again}},
+    )
+    rules = [
+        {
+            "id": "r1",
+            "rule": "Read the log first.",
+            "where": "every task",
+            "ids": ["m1", "m2"],
+            "days": 2,
+            "status": "proposed",
+        },
+        {
+            "id": "r2",
+            "rule": "Tag it.",
+            "where": "deploy-steps",
+            "status": "applied",
+            "applied_at": "2099-01-03",
+            "again": again,
+        },
+        {"id": "r3", "rule": "Dismissed.", "where": "every task", "status": "dismissed"},
+        {"id": "r4", "rule": "Removed.", "where": "every task", "status": "removed"},
+    ]
+    write("rules.json", rules)
+    r = api.get("/api/playbooks").json()
+    assert r["drafts"] == [{**ROW, "days": 2}], "a draft from before the 2-day rule has no days (above)"
+    assert r["installed"] == [{**ROW, "slug": "old-one", "status": "installed", "again": 2}]
+    assert (r["rules"], r["rules_in_use"]) == ([rules[0]], [rules[1]])
+
+
+def test_a_rule_for_every_task_is_applied_then_removed_through_the_act_route(api: TestClient, sandbox: Sandbox) -> None:
+    rule = {"id": "r1", "rule": "Read the log first.", "example": "e", "where": "every task", "ids": [], "days": 2}
+    write("rules.json", [rule | {"status": "proposed", "at": "2099-01-02", "applied_at": None, "again": []}])
+    md = sandbox.home / ".claude" / "CLAUDE.md"
+    assert api.post("/api/playbooks/act", json={"action": "apply-rule", "id": "r1"}).json() == {"ok": True}
+    assert "\n- Read the log first.\n" in md.read_text()
+    assert api.get("/api/playbooks").json()["rules_in_use"][0]["status"] == "applied"
+    assert api.post("/api/playbooks/act", json={"action": "remove-rule", "id": "r1"}).json() == {"ok": True}
+    assert not md.exists(), "this app made the file, and nothing else was in it"
+    assert read("rules.json")[0]["status"] == "removed"
 
 
 def test_a_schedule_is_on_only_when_launchd_has_it_loaded(api: TestClient, sandbox: Sandbox) -> None:
@@ -192,6 +241,9 @@ def test_a_draft_never_lands_on_a_skill_made_by_hand(api: TestClient, hand_made:
         ({"action": "dismiss", "id": "1-0"}, {"ok": True}),
         ({"action": "add-term", "id": "t9"}, {"ok": False, "error": "no such term"}),
         ({"action": "apply", "id": "9-9"}, {"ok": False, "error": "no such proposal"}),
+        ({"action": "apply-rule", "id": "r9"}, {"ok": False, "error": "no such rule"}),
+        ({"action": "dismiss-rule", "id": "r9"}, {"ok": False, "error": "no such rule"}),
+        ({"action": "remove-rule", "id": "r9"}, {"ok": False, "error": "no such rule"}),
         ({"action": "zap", "id": "use-airflow"}, {"ok": False, "error": "unknown action zap"}),
         ({}, {"ok": False, "error": "unknown action "}),
     ],
