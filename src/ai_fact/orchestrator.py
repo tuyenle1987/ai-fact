@@ -151,7 +151,8 @@ def run_step(
     fits: list[dict[str, str]] = []
     others = False  # the library holds a playbook but the workflow's own: one the step may search for
     with contextlib.suppress(Exception):  # the library is a cache: its failure never stops a step
-        fits = library.search(step.get("do", ""), 5, exclude=(slug,))
+        do = str(step.get("do") or "")
+        fits = library.search(do, 5, exclude=(slug,)) if do.strip() else []
         others = bool(read) and bool(fits or library.search("", 1, exclude=(slug,)))
     prompt = (
         f"You are {agent}. Ticket: {key or '(none)'}.\n\n"
@@ -197,8 +198,8 @@ def run_step(
 
 
 LOOP_LINE = (
-    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD: write "
-    "that line only when your step is a review that found nothing that must change.\n"
+    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD, after "
+    "its one-line summary: write that line only when your step is a review that found nothing that must change.\n"
 )
 
 

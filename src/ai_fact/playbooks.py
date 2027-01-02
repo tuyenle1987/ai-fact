@@ -173,7 +173,11 @@ def list_skills() -> list[dict[str, str]]:
     """Every skill Claude Code loads from ~/.claude/skills: slug, name, description."""
     out: list[dict[str, str]] = []
     for f in sorted(paths.skills_dir().glob("*/SKILL.md")):
-        name, desc = skill_meta(f.read_text(errors="replace")[:8000], f.parent.name)
+        try:
+            text = f.read_text(errors="replace")[:8000]
+        except OSError:  # no permission, a link loop or a dangling link: not a skill to list
+            continue
+        name, desc = skill_meta(text, f.parent.name)
         out.append({"slug": f.parent.name, "name": name, "description": desc})
     return out
 

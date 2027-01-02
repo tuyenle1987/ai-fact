@@ -912,6 +912,19 @@ def test_a_box_opened_again_while_a_turn_fails_reads_the_error_its_request_got(
     assert api.get("/api/advisor/chat").json()["failed"] is None, "a Clear ends it"
 
 
+def test_a_turn_that_raises_leaves_its_error_for_a_box_opened_again(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(text: str) -> dict[str, Any]:
+        raise RuntimeError("the session file could not be read")
+
+    monkeypatch.setattr(advisor, "_turn", broken)
+    with contextlib.suppress(RuntimeError):  # the request answers 500 with it
+        api.post("/api/advisor/chat", json={"q": "hi"})
+    failed = {"q": "hi", "error": "the session file could not be read"}
+    assert api.get("/api/advisor/chat").json() == {"history": [], "asking": None, "failed": failed}
+
+
 def test_the_failure_a_poll_reads_goes_when_the_next_turn_starts(
     api: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

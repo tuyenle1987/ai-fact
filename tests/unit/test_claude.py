@@ -71,7 +71,7 @@ def test_agent_argv_resumes_and_a_meeting_forks_without_saving_both_with_the_per
 
 @pytest.mark.parametrize(
     ("version", "off"),
-    [("2.1.266", False), ("2.1.267", True), ("2.1.300", True), (None, True), ("next", True)],
+    [("2.1.266", False), ("2.1.267", True), ("2.1.300", True), (None, False), ("next", True)],
 )
 @pytest.mark.parametrize(("create", "fork"), [(True, False), (False, False), (False, True)])
 def test_an_agents_turn_reads_its_persona_as_it_is_now_on_claude_code_2_1_267_or_newer(
@@ -227,6 +227,13 @@ def test_the_version_an_agents_turn_goes_by_is_asked_once_per_process(
     assert [c["argv"] for c in sandbox.claude_calls()] == [["--version"]]
     assert claude.installed_version() == "2.1.300", "the advisor asks each time"
     assert len(sandbox.claude_calls()) == 2
+
+
+def test_a_version_probe_that_gave_nothing_is_asked_again_on_the_next_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([None, "2.1.300", "2.1.999"])
+    monkeypatch.setattr(claude, "installed_version", lambda: next(answers))
+    assert claude.agent_version() is None
+    assert claude.agent_version() == claude.agent_version() == "2.1.300", "kept once it answered"
 
 
 def test_a_side_question_returns_the_reply_and_never_the_error(monkeypatch: pytest.MonkeyPatch) -> None:

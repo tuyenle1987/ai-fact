@@ -32,6 +32,9 @@ BY_NAME = "SELECT slug, name, description FROM skills ORDER BY name COLLATE NOCA
 UNEMBEDDED = """SELECT s.slug, s.name, s.description FROM skills s LEFT JOIN vectors v ON v.id = s.id AND v.embedder = ?
     WHERE v.id IS NULL"""
 NEAR = "SELECT s.slug, s.name, s.description, v.vec FROM vectors v JOIN skills s ON s.id = v.id WHERE v.embedder = ?"
+SHARED = (
+    "SELECT s.slug FROM skills_fts JOIN skills s ON s.id = skills_fts.rowid WHERE skills_fts MATCH ? AND s.slug IN ({})"
+)
 # 66 common English words: they say little of what a playbook is for, and as a prefix "the" would find "theme"
 _COMMON = (
     "an the this that these those it its me my we us our you your he his she her they them their what which who how "
@@ -40,6 +43,7 @@ _COMMON = (
 )
 STOP_WORDS = frozenset(_COMMON.split())
 DEPTH = 30  # how many of the best each list, words and meaning, gives the merge
+WIDE = 300  # ponytail: the two-word rule checks only the best 300 by words; raise it if a long list comes up short
 RRF_K = 60  # reciprocal rank fusion: a playbook scores 1 / (RRF_K + its rank) in each list it is in
 # the least cosine a meaning match needs. From tests/fixtures/library_eval with potion-base-8M: no no-fit case came
 # nearer a playbook than 0.4695, and at 0.48 the fit cases kept the 38 of 40 top-5 hits words alone gave
@@ -92,6 +96,12 @@ def _skill_md(slug: str) -> tuple[Path, os.stat_result]:
     return f, st
 
 
+def _kind(emb: memory.Embedder) -> str:
+    """The name kept with each vector. model2vec loads AI_FACT_MODEL, so its name holds the model: a new model embeds
+    every row again, where vectors of two models would be compared."""
+    return f"{emb[0]} {paths.embed_model()}" if emb[0] == "model2vec" else emb[0]
+
+
 def _embed(emb: memory.Embedder | None, rows: list[tuple[str, str, str]]) -> tuple[str, list[bytes]] | None:
     """The embedder's name and a packed vector of each row's name and description, or None: no embedder, or it
     failed, or it gave another count of vectors."""
@@ -99,7 +109,7 @@ def _embed(emb: memory.Embedder | None, rows: list[tuple[str, str, str]]) -> tup
         return None
     try:
         vecs = emb[1]([f"{name}: {desc}" for _, name, desc in rows])
-        return (emb[0], [memory._pack(v) for v in vecs]) if len(vecs) == len(rows) else None
+        return (_kind(emb), [memory._pack(v) for v in vecs]) if len(vecs) == len(rows) else None
     except Exception:  # the library is a cache: a failed embedder leaves search to the words
         return None
 
@@ -134,7 +144,7 @@ def refresh(force: bool = False) -> int:
         rows = [(slug, name, desc) for slug, name, desc, _ in fresh]
         if emb:  # and each row kept with no vector from this embedder
             new = {slug for slug, *_ in fresh}
-            rows += [r for r in c.execute(UNEMBEDDED, (emb[0],)) if r[0] in found and r[0] not in new]
+            rows += [r for r in c.execute(UNEMBEDDED, (_kind(emb),)) if r[0] in found and r[0] not in new]
         vectors = _embed(emb, rows)
         # every read and the embedding are done: the write lock, taken at the first write, is held only for the writes
         for slug, name, desc, mtime in fresh:
@@ -161,6 +171,25 @@ def _words(q: str) -> list[str]:
     return list(dict.fromkeys(w for w in runs if len(w) >= 2 and w not in STOP_WORDS))
 
 
+def _term(w: str) -> str:
+    """w quoted, so nothing in it is read as FTS5 syntax; a word of 3 or more also finds the longer words it starts."""
+    return f'"{w}"*' if len(w) > 2 else f'"{w}"'
+
+
+def _sharing(c: sqlite3.Connection, words: list[str], rows: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """The rows that share 2 of the words (the one, for a one-word query) or a word of their name. On the test set one
+    shared word listed a playbook for all 8 steps that nothing fits; this lists one for 5, and keeps the 38 of 40."""
+    if not rows:
+        return rows
+    need, held, named = min(2, len(words)), dict[str, int](), set[str]()
+    q, slugs = SHARED.format(",".join("?" * len(rows))), [r[0] for r in rows]
+    for w in words:
+        for (s,) in c.execute(q, (_term(w), *slugs)):
+            held[s] = held.get(s, 0) + 1
+        named.update(s for (s,) in c.execute(q, (f"name : {_term(w)}", *slugs)))
+    return [r for r in rows if held.get(r[0], 0) >= need or r[0] in named]
+
+
 def _near(c: sqlite3.Connection, q: str, skip: set[str]) -> list[tuple[str, str, str]]:
     """The DEPTH rows nearest q in meaning, at or above FLOOR, best first; none with no embedder, or a failed one."""
     emb = memory.get_embedder()
@@ -168,7 +197,7 @@ def _near(c: sqlite3.Connection, q: str, skip: set[str]) -> list[tuple[str, str,
         return []
     try:
         qv = emb[1]([q])[0]
-        rows = c.execute(NEAR, (emb[0],))
+        rows = c.execute(NEAR, (_kind(emb),))
         scored = [(memory._cos(qv, memory._unpack(vec)), slug, name, desc) for slug, name, desc, vec in rows]
     except Exception:  # the library is a cache: a failed embedder leaves search to the words
         return []
@@ -186,9 +215,8 @@ def search(q: str, n: int, exclude: Iterable[str] = ()) -> list[dict[str, str]]:
         if not q.strip():
             rows = [r for r in c.execute(BY_NAME, (n + len(skip),)) if r[0] not in skip]
         elif words := _words(q):
-            # quoted, so nothing in q is read as FTS5 syntax; a word of 3 or more also finds the words it starts
-            match = " OR ".join(f'"{w}"*' if len(w) > 2 else f'"{w}"' for w in words)
-            rows = [r for r in c.execute(RANKED, (match, max(n, DEPTH) + len(skip))) if r[0] not in skip]
+            hits = c.execute(RANKED, (" OR ".join(map(_term, words)), max(n, WIDE) + len(skip)))
+            rows = _sharing(c, words, [r for r in hits if r[0] not in skip])[: max(n, DEPTH)]
             near = _near(c, q, skip)
             if near:
                 score: dict[str, float] = {}

@@ -147,13 +147,16 @@ def test_a_playbook_named_for_the_words_ranks_above_one_that_only_mentions_them(
     assert slugs("deploy") == ["zeta", "alpha"]
 
 
-def test_every_word_counts_and_the_best_fit_comes_first() -> None:
+def test_a_playbook_is_listed_when_it_shares_two_of_the_words_or_a_word_of_its_name() -> None:
+    """One shared word listed a playbook for every step of the test set that nothing fits."""
     skill("both", description="rotate the signing keys")
     skill("one", description="rotate the logs")
+    skill("keys-vault", description="where the secrets live")
     skill("none", description="nothing alike")
-    assert slugs("rotate keys") == ["both", "one"]
-    assert slugs("ROTATE Keys") == ["both", "one"]  # case does not matter
-    assert slugs("rotate keys", 1) == ["both"]
+    assert sorted(slugs("rotate keys")) == ["both", "keys-vault"], "one shares a word of its description only"
+    assert sorted(slugs("ROTATE Keys")) == ["both", "keys-vault"]  # case does not matter
+    assert sorted(slugs("rotate")) == ["both", "one"], "a one-word query: that word is all it needs"
+    assert sorted(slugs("rota")) == ["both", "one"], "typed part way, as in the filter box"
 
 
 @pytest.mark.parametrize(
@@ -282,9 +285,29 @@ def test_refresh_keeps_one_vector_per_playbook_and_makes_them_all_again_for_anot
     assert {slug: by for slug, (by, _) in vectors().items()} == {"a": "two", "c": "two"}
 
 
+def test_another_model2vec_model_embeds_every_playbook_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    embedded: list[str] = []
+
+    def counting(texts: Sequence[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return [[1.0, float(len(t))] for t in texts]
+
+    monkeypatch.setenv(paths.MODEL_ENV, "model-a")
+    memory.set_embedder("model2vec", counting)
+    skill("a", description="first")
+    library.refresh(force=True)
+    assert {slug: by for slug, (by, _) in vectors().items()} == {"a": "model2vec model-a"}
+    embedded.clear()
+    monkeypatch.setenv(paths.MODEL_ENV, "model-b")
+    library.refresh(force=True)
+    assert embedded == ["a: first"], "vectors of two models are never compared"
+    assert {slug: by for slug, (by, _) in vectors().items()} == {"a": "model2vec model-b"}
+
+
 def test_the_words_and_the_meaning_lists_merge_by_reciprocal_rank(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Words: a (both words in its name), b (one in its name), x (one in its description). Meaning: c, b, y, a; x and z
-    are under the floor. 1/(60 + rank) summed: b 2/62, a 1/61 + 1/64, c 1/61, then x and y tie at 1/63, by name."""
+    """Words: a (both words in its name), b (one in its name); x shares one word of its description only, so the words
+    leave it out. Meaning: c, b, y, a; x and z are under the floor. 1/(60 + rank) summed: b 2/62, a 1/61 + 1/64, c
+    1/61, then y 1/63."""
     monkeypatch.setattr(library, "FLOOR", 0.5)
     memory.set_embedder("near", at_cosines(m1=1.0, m2=0.9, m3=0.8, m4=0.7, m0=0.0))
     skill("a", name="release-train", description="m4")
@@ -293,10 +316,10 @@ def test_the_words_and_the_meaning_lists_merge_by_reciprocal_rank(monkeypatch: p
     skill("c", name="cargo", description="m1")
     skill("y", name="yard", description="m3")
     skill("z", name="zoo", description="m0")
-    assert slugs("release train") == ["b", "a", "c", "x", "y"]
+    assert slugs("release train") == ["b", "a", "c", "y"]
     assert slugs("release train", 2) == ["b", "a"]
-    # ranked without them: words a, x; meaning y, a
-    assert slugs("release train", exclude=("c", "b")) == ["a", "y", "x"]
+    # ranked without them: words a; meaning y, a
+    assert slugs("release train", exclude=("c", "b")) == ["a", "y"]
 
 
 def test_meaning_under_the_floor_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

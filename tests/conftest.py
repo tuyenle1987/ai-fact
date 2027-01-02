@@ -178,7 +178,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Sandbox
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")  # an installed embedder must not download a model
     monkeypatch.setattr(memory, "_embedder", None)  # recency/keyword recall unless a test injects one
     monkeypatch.setattr(memory, "_resolved", True)
-    claude.agent_version.cache_clear()  # asked once per process: each test's fake claude answers its own
+    claude._agent_version.cache_clear()  # asked once per process: each test's fake claude answers its own
     only_claudes_inside(box, tmp_path, monkeypatch)
     yield box
     # a refusal the code under test caught and went on from fails the test here

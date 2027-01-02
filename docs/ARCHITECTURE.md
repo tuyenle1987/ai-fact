@@ -209,8 +209,10 @@ reach is up to the tool's own login, so give each login read access only.
    anyone posted. The agent's persona file goes on every turn (made, resumed, or a meeting's forked
    copy), read as it is then. On Claude Code 2.1.267 or newer the turn also gets
    `--system-prompt-snapshot off`, as the advisor's does, so an edited persona reaches the next
-   turn; the version is asked once per run. Its prompt also lists the library's 5 best matches for
-   the step's `do` text, leaving out the workflow's own skill (its slug); no match means no list.
+   turn; the version is asked once per run, and again next turn while `claude --version` gives
+   none. A turn whose version is unknown goes without the flag, which a Claude Code older than
+   2.1.267 does not have. Its prompt also lists the library's 5 best matches for the step's `do`
+   text, leaving out the workflow's own skill (its slug); no match, or no `do` text, means no list.
    While the library holds a playbook other than the workflow's own, the prompt also says to search
    it in the agent's own words after reading the ticket, with `ai-fact playbooks search <words>`,
    and to read one that fits with `ai-fact playbooks read <factory> <KEY or -> <step> <slug>`, since
@@ -385,15 +387,19 @@ The playbook library (`library.py`) keeps `library.db` in the data dir: one row 
 description. A refresh stats every file, re-reads only the new or changed ones (by mtime), and
 drops the rows of removed ones, and of ones it may no longer read, since a chmod keeps the mtime.
 When `memory.get_embedder()` loads, it also keeps one vector per
-row of its name and description, in memory's pack format with the embedder's name: a refresh
-embeds the new or changed rows, and every row again when the embedder's name differs from the one
-stored. A search refreshes at most once a minute per process; an Install that writes a skill's
+row of its name and description, in memory's pack format with the embedder's name (for model2vec,
+with its model, `AI_FACT_MODEL`, too): a refresh embeds the new or changed rows, and every row
+again when that name differs from the one stored. A search refreshes at most once a minute per
+process; an Install that writes a skill's
 files, and every Playbooks click, force one. `GET /api/playbooks/library?q=&n=` gives
 `{total, items}`. A word of `q` is a run of letters and digits, at least 2 long, that is not one of
 66 common English words (`STOP_WORDS`: "the", "for", "this" and the like). A word of 3 or more also
 matches the longer words it starts (an FTS5 prefix query), a 2-letter one only itself. The words,
 quoted, any one matching, rank by bm25 with a word in the name weighing as much as 10 in the
-description, ties by name. With an embedder, the best 30 by words and the best 30 by meaning (the
+description, ties by name. Of the best 300 (`WIDE`), a row stays only when it matches 2 of the
+words (the one, for a `q` of one word) or one word in its name: on the test set below that cut the
+no-fit cases given a list from 8 to 5 and kept 38 of the 40 top-5 hits. With an embedder, the
+best 30 by words and the best 30 by meaning (the
 cosine of `q`'s vector to each row's, at or above `FLOOR`, set from the test set below) merge by
 reciprocal rank fusion: a playbook scores the sum of 1/(60 + its rank) over the lists it is in, ties
 by name, then slug. Without an embedder, or when it fails, the words alone rank. A blank `q` lists

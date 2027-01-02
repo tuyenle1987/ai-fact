@@ -295,6 +295,8 @@ version of ai-fact shows no count, as nothing was counted for it.
 Main Hall → Playbooks opens on the **library**: every playbook in `~/.claude/skills`, whoever
 wrote it. Type in the filter box and, a quarter second after the last key, the library shows the
 50 that fit your words best, a word in a playbook's name counting above one in its description.
+A playbook is listed when it has 2 of your words, or one word of its own name. One word typed
+alone is enough.
 Common words such as "the", "for" and "this" are left out, so words that are all common find
 nothing. A word of 3 or more letters also finds the longer words it starts: "deplo" finds
 "deploy". A 2-letter word such as PR or CI finds only itself. With the local embedder on (the
@@ -312,7 +314,8 @@ line.
 The index is `library.db` in the data dir, apart from `index.db`, and only a cache of the skills
 folder: delete it and it is built again. With the embedder on, it also keeps a vector of each
 playbook's name and description, made again for every playbook when another kind of embedder
-(model2vec, fastembed, sentence-transformers) takes over. It sees a new, changed or removed
+(model2vec, fastembed, sentence-transformers), or another model2vec model, takes over. It sees
+a new, changed or removed
 playbook within a minute, and at once when this app installs or archives one.
 
 ## Safety
@@ -348,7 +351,8 @@ gate** (any step reply starting `NEEDS YOU:`). Playbooks stay single-session in
 the runner.
 
 An agent's persona goes with every turn of its session, so a persona you edit on the page
-reaches its next step.
+reaches its next step. When `claude --version` gives no version, a resumed turn may still read
+the persona it began with.
 
 A review loop ends when a step in it ends its reply with a line that says only LOOKS GOOD.
 Case, Markdown marks and one . or ! at the end don't matter. The rest of that round is
@@ -364,10 +368,12 @@ a task stopped while it decides where to go next starts over at step 1. A gate s
 own step, so continuing the task runs that step again once you have acted.
 
 Each step's prompt also names up to 5 playbooks from the library that may fit the step, best
-first, one line each (name, folder, the start of its description), never the workflow's own. One
-word a step shares with a playbook, common words aside, can put that playbook on the list even
-when it does not fit. A step gets no list when no playbook shares such a word with it and, with
-the embedder on, none is near it in meaning. While the library holds a playbook other than the
+first, one line each (name, folder, the start of its description), never the workflow's own. A
+playbook goes on the list when it shares 2 of the step's words, common words aside, or one word
+of its own name. That can still list one that does not fit: on the test set, 5 of the 8 steps
+that no playbook fits get a list. A step gets no list when no playbook passes that and, with the
+embedder on, none is near it in meaning. A step with no text gets no list. While the library
+holds a playbook other than the
 workflow's own, the prompt also tells the agent to search it in its own words once it has read
 the ticket, with `ai-fact playbooks search <words>`, and to read one that fits with
 `ai-fact playbooks read <workflow> <KEY> <step> <slug>`. A step's agent has Bash and no Skill

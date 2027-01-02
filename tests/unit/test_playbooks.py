@@ -106,6 +106,16 @@ def test_list_skills_finds_each_skill_md(hand_made: Path) -> None:
     ]
 
 
+def test_list_skills_leaves_out_a_skill_md_it_cannot_read(hand_made: Path) -> None:
+    gone = paths.skills_dir() / "dangling" / "SKILL.md"
+    gone.parent.mkdir()
+    gone.symlink_to(paths.skills_dir() / "nowhere.md")
+    loop = paths.skills_dir() / "loop" / "SKILL.md"
+    loop.parent.mkdir()
+    loop.symlink_to(loop)
+    assert [x["slug"] for x in pb.list_skills()] == ["hand-made"], "one bad link never breaks the Playbooks pop-up"
+
+
 def test_skill_owned_only_for_skills_this_app_made(sandbox: Sandbox, hand_made: Path) -> None:
     assert pb.skill_owned("not-there")
     assert not pb.skill_owned("hand-made")

@@ -198,6 +198,9 @@ def chat(q: Any) -> dict[str, Any]:
             ASKING["q"] = text
             FAILED.clear()
         said = _turn(text)
+    except Exception as e:  # the request answers with it, and a box reopened meanwhile shows it too
+        said = {"error": str(e) or type(e).__name__}
+        raise
     finally:
         with GUARD:  # a box opened while the turn ran reads its error as asking ends, as the request gets it
             ASKING.clear()

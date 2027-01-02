@@ -25,8 +25,8 @@ OPS: Step = {"who": "a1", "name": "ops", "do": "ship it"}
 HUMAN: Step = {"who": "human", "name": "human", "do": "merge the PR"}
 KILLED = "(killed)"  # a scripted reply that stops the run at that step, as a kill or the page's Stop does
 LOOP_LINE = (
-    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD: write "
-    "that line only when your step is a review that found nothing that must change.\n"
+    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD, after "
+    "its one-line summary: write that line only when your step is a review that found nothing that must change.\n"
     "Do it, then end with a one-line summary for the next agent."
 )
 
@@ -467,6 +467,19 @@ def test_a_step_may_search_the_library_and_read_a_playbook_as_its_own_task_when_
     assert f"Your step: review it\n{SEARCH}{read_line('keys', 'PROJ-1', 2)}To tell the next" in rev[-1]
 
 
+@pytest.mark.parametrize("do", ["", "  "])
+@pytest.mark.usefixtures("notes")
+def test_a_step_with_no_text_gets_no_playbook_list(sandbox: Sandbox, do: str) -> None:
+    skill("a-first", "the first playbook by name")
+    sandbox.spec("keys", {"steps": [{**KEYS, "do": do}]})
+    assert run("keys") == 0
+    [dev] = [
+        c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"] and "--fork-session" not in c["argv"]
+    ]
+    assert LIBRARY not in dev[-1], "a blank query lists the first playbooks by name, which fit nothing"
+    assert SEARCH in dev[-1], "it may still search once it reads the ticket"
+
+
 @pytest.mark.parametrize("held", [[], ["keys"]])
 @pytest.mark.usefixtures("notes")
 def test_a_library_with_no_playbook_but_the_workflows_own_gives_no_search_and_no_read(
@@ -476,7 +489,9 @@ def test_a_library_with_no_playbook_but_the_workflows_own_gives_no_search_and_no
         skill(slug, "rotate the signing keys: this workflow's own steps")
     sandbox.spec("keys", {"steps": [KEYS]})
     assert run("keys") == 0
-    [dev] = [c["argv"] for c in sandbox.claude_calls() if "--fork-session" not in c["argv"]]
+    [dev] = [
+        c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"] and "--fork-session" not in c["argv"]
+    ]
     assert allowed(dev) == ["Bash(ai-fact board post keys PROJ-1 1 *)"]
     assert "playbooks search" not in dev[-1]
     assert "playbooks read" not in dev[-1]

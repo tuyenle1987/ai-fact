@@ -43,8 +43,8 @@ def test_the_test_set_is_40_cases_that_fit_a_sample_playbook_and_8_that_fit_none
 def test_word_search_on_the_test_set() -> None:
     hits, listed = measure()
     assert hits >= 38, "fewer cases find their playbook in the top 5 than when search last changed"
-    # all 8 no-fit cases get a list today, from a word they share with a playbook: this floor cannot fail yet
-    assert listed <= 8, "more no-fit cases get a list than when search last changed"
+    # 5 of the 8 still get a list: each shares 2 words, or a word of its name, with some playbook
+    assert listed <= 5, "more no-fit cases get a list than when search last changed"
 
 
 def test_meaning_and_word_search_on_the_test_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,5 +63,5 @@ def test_meaning_and_word_search_on_the_test_set(monkeypatch: pytest.MonkeyPatch
         near = sum(bool(library._near(c, f"{x['step']}\n{x['ticket']}", set())) for x in CASES["none"])
     print(f"no-fit cases given a meaning match {near}/{len(CASES['none'])}")
     assert hits >= 38, "fewer cases find their playbook in the top 5 than when search last changed"
-    assert listed <= 8, "more no-fit cases get a list than when search last changed"  # as by words: all 8 today
+    assert listed <= 5, "more no-fit cases get a list than when search last changed"  # as by words
     assert near <= 0, "more no-fit cases get a meaning match than when FLOOR was set"

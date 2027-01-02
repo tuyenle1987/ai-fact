@@ -105,7 +105,8 @@ def agent_argv(
     else:
         argv += ["--resume", session_id, *(["--fork-session", "--no-session-persistence"] if fork else [])]
     if persona is not None:
-        snapshot = [] if older(version, SNAPSHOT_OFF) else ["--system-prompt-snapshot", "off"]
+        # an unknown version goes without it: Claude Code before 2.1.267 has no such flag
+        snapshot = [] if version is None or older(version, SNAPSHOT_OFF) else ["--system-prompt-snapshot", "off"]
         argv += ["--append-system-prompt", persona, *snapshot]
     return [*argv, prompt]
 
@@ -317,9 +318,19 @@ def installed_version() -> str | None:
 
 
 @functools.cache
+def _agent_version() -> str:
+    v = installed_version()
+    if v is None:  # functools.cache keeps no exception: the next turn asks again
+        raise LookupError("claude --version gave no version")
+    return v
+
+
 def agent_version() -> str | None:
-    """installed_version(), asked once per process: every agent turn goes by it."""
-    return installed_version()
+    """installed_version(), asked once per process once it answers: every agent turn goes by it."""
+    try:
+        return _agent_version()
+    except LookupError:
+        return None
 
 
 def auth_status(*, timeout: float = 15) -> subprocess.CompletedProcess[str]:
