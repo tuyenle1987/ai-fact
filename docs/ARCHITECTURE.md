@@ -311,6 +311,14 @@ goes into the chat in one hold of the lock they read under, as an agent's does.
 `DELETE /api/advisor/chat` deletes the chat and `runs/advisor-session.json`, so the next turn begins
 a new session; while a turn runs it is a 409.
 
+The advisor keeps a memory as agents do, in `index.db` under the scope `__advisor__`, as the system
+index is under `__system__`. Each turn recalls up to 8 of its rows for the question. Only when it
+finds some do they go between the snapshot and the question, under "This is your memory of earlier
+conversations with this person:". A turn that answered adds one `qa` row as its messages go into the
+chat log: the question and the first 300 characters of the answer. The recall and the save each
+skip a failure, which an agent's recall does not: the advisor helps fix a broken install, so a
+broken `index.db` never stops it answering.
+
 On every turn the advisor reads `runs/advisor-context.md`: advisor.md, then the README, then these
 notes, each under a heading, so it can answer how anything in ai-fact works. The wheel carries both
 docs in `ai_fact/docs/`, and a doc an install lacks is left out. The system-prompt snapshot is off

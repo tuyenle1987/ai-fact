@@ -4,6 +4,7 @@ official installer, its sign-in, and the setup chat in a Claude Code session of 
 import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -16,7 +17,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from ai_fact import claude, paths
+from ai_fact import claude, memory, paths
 from ai_fact.services import advisor, chats
 from tests.conftest import Sandbox, script
 from tests.integration.api_client import page_client
@@ -715,6 +716,119 @@ def test_the_chat_log_recovers_from_a_torn_line_and_history_is_the_last_50_clean
     assert len(history) == 50
     assert [m["text"] for m in history[:3]] == ["q12\ufffd", "q13\ufffd", "q14\ufffd"], "a NUL shows as U+FFFD"
     assert (history[-2]["who"], history[-2]["text"]) == ("you", "hi")
+
+
+# ---------- what the advisor remembers ----------
+
+MEMORY = "This is your memory of earlier conversations with this person:\n"  # what starts its memory in a prompt
+
+
+def remembered() -> list[tuple[str, str]]:
+    """The advisor's rows in the memory table, newest first, as (kind, text)."""
+    return [(r["kind"], r["text"]) for r in memory.recall("__advisor__", "", k=50)["results"]]
+
+
+def record_turns(monkeypatch: pytest.MonkeyPatch, resume_fails: bool = False) -> list[dict[str, Any]]:
+    """What each claude.advisor_turn call gets from now on. The fake claude answers it, but with resume_fails a
+    resume fails, as a lost session's does."""
+    seen: list[dict[str, Any]] = []
+    real = claude.advisor_turn
+
+    def turn(**kw: Any) -> tuple[int, str]:
+        seen.append(kw)
+        return (1, "No conversation found") if resume_fails and not kw["create"] else real(**kw)
+
+    monkeypatch.setattr(advisor.claude, "advisor_turn", turn)
+    return seen
+
+
+def test_an_answered_turn_is_remembered_with_the_first_300_characters_of_its_answer(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = "x" * 300 + "y" * 100
+    monkeypatch.setattr(advisor.claude, "advisor_turn", lambda **kw: (0, answer))
+    assert api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}).json() == {"answer": answer}
+    assert remembered() == [("qa", f"Q: how do I add Slack? — A: {'x' * 300}")]
+    assert advisor.history()[-1]["text"] == answer, "the chat keeps the whole answer"
+
+
+@pytest.mark.parametrize(
+    ("lost", "creates"),
+    [(None, [False]), ("file-gone", [True]), ("will-not-resume", [False, True])],
+    ids=["resumed", "its-file-is-gone", "it-will-not-resume"],
+)
+def test_the_next_turn_carries_the_advisors_memory_in_its_session_or_a_new_one(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, lost: str | None, creates: list[bool]
+) -> None:
+    first = api.post("/api/advisor/chat", json={"q": "how do I add the Slack connector?"}).json()["answer"]
+    [row] = memory.recall("__advisor__", "", k=50)["results"]
+    if lost == "file-gone":
+        paths.advisor_session_file().unlink()
+    seen = record_turns(monkeypatch, resume_fails=lost == "will-not-resume")
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "and its Slack target?"}).json()
+    line = f"- [{row['at']}] Q: how do I add the Slack connector? — A: {first}"
+    want = f"{advisor.snapshot(advisor._version())}\n\n{MEMORY}{line}\n\nThe person says:\nand its Slack target?"
+    assert [(kw["create"], kw["prompt"]) for kw in seen] == [(create, want) for create in creates]
+
+
+@pytest.mark.parametrize("reply", [(1, "error: overloaded"), (0, "  ")], ids=["exit-1", "empty-answer"])
+def test_a_turn_that_did_not_answer_adds_nothing_to_the_advisors_memory(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, reply: tuple[int, str]
+) -> None:
+    first = api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}).json()["answer"]
+    kept = [("qa", f"Q: how do I add Slack? — A: {first}")]
+    assert remembered() == kept
+    monkeypatch.setattr(advisor.claude, "advisor_turn", lambda **kw: reply)
+    assert "error" in api.post("/api/advisor/chat", json={"q": "and the Slack channel?"}).json()
+    assert remembered() == kept
+
+
+@pytest.mark.parametrize("broken", ["recall", "remember", "index.db"])
+def test_a_memory_that_fails_never_stops_the_advisor_answering(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """recall or remember raising, or both, as sqlite makes them when index.db is not a database."""
+    raised: list[str] = []
+
+    def spy(name: str) -> Callable[..., Any]:
+        real = getattr(memory, name)
+
+        def call(*args: Any, **kw: Any) -> Any:
+            try:
+                if name == broken:
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+                return real(*args, **kw)
+            except Exception:
+                raised.append(name)
+                raise
+
+        return call
+
+    for name in ("recall", "remember"):
+        monkeypatch.setattr(memory, name, spy(name))
+    if broken == "index.db":
+        paths.db_file().parent.mkdir(parents=True, exist_ok=True)
+        paths.db_file().write_bytes(b"not a database\n" * 100)
+    r = api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}).json()
+    assert raised == (["recall", "remember"] if broken == "index.db" else [broken]), "it asked its memory"
+    assert "answer" in r
+    assert [(m["who"], m["text"]) for m in advisor.history()] == [
+        ("you", "how do I add Slack?"),
+        ("advisor", r["answer"]),
+    ]
+
+
+def test_the_advisor_recalls_its_own_memory_and_never_an_agents(api: TestClient, sandbox: Sandbox) -> None:
+    for agent in ("dev", "advisor"):  # an agent may be named advisor: its memory is still its own
+        memory.remember(agent, f"Q: how do I add Slack? — A: {agent} says ask the admin", {}, kind="qa")
+    first = api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}).json()["answer"]
+    [own] = memory.recall("__advisor__", "", k=50)["results"]
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "and the Slack channel?"}).json()
+    one, two = (argv[-1] for argv in chat_calls(sandbox))
+    snap = advisor.snapshot(advisor._version())
+    assert one == f"{snap}\n\nThe person says:\nhow do I add Slack?", "no memory of its own yet, and none of theirs"
+    line = f"- [{own['at']}] Q: how do I add Slack? — A: {first}"
+    assert two == f"{snap}\n\n{MEMORY}{line}\n\nThe person says:\nand the Slack channel?"
 
 
 # ---------- what the advisor is told ----------

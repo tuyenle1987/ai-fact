@@ -3,6 +3,7 @@ sign-in, and a setup chat in one Claude Code session of the advisor's own. Of `c
 read: the rest names the account, so none of it is returned, logged or stored."""
 
 import collections
+import contextlib
 import json
 import os
 import platform
@@ -16,7 +17,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from ai_fact import board, claude, paths, playbooks
+from ai_fact import board, claude, memory, paths, playbooks
 from ai_fact.services import chats
 from ai_fact.services import state as saved
 from ai_fact.services.names import page_slug
@@ -33,6 +34,7 @@ ASKING: dict[str, str] = {}  # while a turn runs, its question, under "q"
 GUARD = threading.Lock()  # held to read or change ASKING and to add to the chat, so no read sees a question in both
 Q_MAX = 4000  # characters in a question
 HISTORY = 50  # messages GET /api/advisor and GET /api/advisor/chat return
+SCOPE = "__advisor__"  # the advisor's scope in the memory table, as "__system__" is the system index's
 NOT_INSTALLED = "Claude Code is not installed: the advisor next to the Main Hall installs it."
 UNKNOWN_OPTION = "error: unknown option '"  # what Claude Code prints, exiting 1, for an option it does not know
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a colour or cursor code in the installer's output
@@ -184,8 +186,9 @@ def _end_login(p: subprocess.Popen[bytes], limit: float) -> None:
 
 
 def chat(q: Any) -> dict[str, Any]:
-    """One turn: this setup's snapshot and the question to the advisor's session; both messages go into the chat
-    log. A blank question, or one over Q_MAX, is refused (a 400) before anything runs or is written."""
+    """One turn: this setup's snapshot, what the advisor recalls and the question to its session; both messages go
+    into the chat log, and the question with the answer's start into its memory. A blank question, or one over Q_MAX,
+    is refused (a 400) before anything runs or is written."""
     text = board.clean(q if isinstance(q, str) else "").strip()
     if not text:
         raise ValueError("type a question first")
@@ -219,7 +222,7 @@ def clear() -> dict[str, bool]:
 def _turn(q: str) -> dict[str, Any]:
     """The session is saved only once a turn it began answers, so a failed first turn leaves no id behind."""
     version = _version()
-    prompt, context = f"{snapshot(version)}\n\nThe person says:\n{q}", context_file()
+    prompt, context = f"{snapshot(version)}\n\n{_recalled(q)}The person says:\n{q}", context_file()
     sid = _session()
     create = sid is None
     sid = sid or str(uuid.uuid4())
@@ -245,7 +248,21 @@ def _turn(q: str) -> dict[str, Any]:
     with GUARD:  # in one hold: no read sees the question both asked and in the chat
         ASKING.clear()
         chats.append(paths.advisor_log(), [("you", q), ("advisor", answer)])
+    with contextlib.suppress(Exception):  # wrapped, as the recall is: see _recalled
+        memory.remember(SCOPE, f"Q: {q} — A: {answer[:300]}", {}, kind="qa")
     return {"answer": answer}
+
+
+def _recalled(q: str) -> str:
+    """Up to 8 earlier turns that recall finds for q, as the memory block that goes before it; "" when it finds none,
+    so the prompt is as it was."""
+    rows: list[dict[str, Any]] = []
+    # Both this recall and the save after an answer are wrapped, unlike an agent's recall: the advisor is what helps
+    # fix a broken install, so it must answer even when index.db is broken.
+    with contextlib.suppress(Exception):
+        rows = memory.recall(SCOPE, q, k=8)["results"]
+    lines = "\n".join(f"- [{r['at']}] {r['text']}" for r in rows)
+    return f"This is your memory of earlier conversations with this person:\n{lines}\n\n" if rows else ""
 
 
 def _session() -> str | None:

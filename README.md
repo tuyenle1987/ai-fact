@@ -136,6 +136,11 @@ walks you through it one step at a time. The session id is kept in `runs/advisor
 and the chat in `logs/advisor.jsonl`, in the data dir. Clear, in the box (click it twice), deletes
 both, so your next question begins a new session.
 
+Like an agent, it keeps a memory in `index.db`. Each question it answers is saved there with the
+first 300 characters of the answer. A new question goes with up to 8 of those that match it,
+recalled as an agent's memory is (see [Agent memory](#agent-memory)). So it remembers earlier chats
+even when its session is lost. When its memory cannot be read or saved, it still answers.
+
 On every turn it also reads this README and the architecture notes (`docs/ARCHITECTURE.md`), so
 it can answer how anything in ai-fact works. It runs with Claude Code's system-prompt snapshot off:
 with it on, a resumed chat is sent the docs as its first turn saw them (until the chat is compacted),
