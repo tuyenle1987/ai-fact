@@ -39,6 +39,7 @@ BAD_TOKEN = (
 MIN = 60  # seconds
 TAB = "\ue004"  # WebDriver's Tab key: it leaves a field, which then saves on change
 made: dict[str, str] = {}  # the ids of the agent and the factory step f makes
+caught_from = "step d"  # where the page's error capture began, as step f's start finds it
 # what WebGL holds right after the page's own loop draws a frame: a callback queued now runs after the one that loop
 # queued for the same frame, before the browser clears the canvas
 WEBGL = """
@@ -81,15 +82,23 @@ return [...document.querySelectorAll("#chat-msgs > div")]
   .map((m) => [m.children[0].textContent, m.children[1].textContent])
   .filter(([who]) => who === "advisor" || who === "error");
 """
-# the page's errors from the start of step f on, which the Mac check collects from its start
-ERRORS = """
-if (!window.freshErrors) {
-  const seen = (window.freshErrors = []), log = console.error;
-  addEventListener("error", (e) => seen.push(String(e.message)));
-  addEventListener("unhandledrejection", (e) => seen.push(String(e.reason)));
-  console.error = (...a) => (seen.push(a.map(String).join(" ")), log.apply(console, a));
-}
-return window.freshErrors;
+# the page's errors from step d on, as the Mac check's listeners catch them: page_errors.js, which web/e2e checks in
+# Chrome. Each run returns them; only the first installs anything
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "page_errors.js"), encoding="utf-8") as f:
+    ERRORS = f.read()
+CAPTURING = "return Array.isArray(window.pageErrors);"  # whether the page still holds step d's capture
+# step d's test of it, in that very Firefox: a request the server answers 404, as it does any path it has no route
+# for, and a console.error must both be recorded. Then both go, so step f counts only the page's own. web/e2e runs it
+PROBE_PATH, PROBE_MARK = "/api/page-error-check", "page-error-check: the check's own console.error"
+PROBE = """
+const [path, mark] = arguments, seen = window.pageErrors;
+const want = [`fetch GET ${path} answered 404`, `console.error: ${mark}`];
+return window.fetch(path).catch(() => {}).then(() => {
+  window.console.error(mark);
+  const got = want.map((w) => seen.includes(w));
+  for (const w of want) if (seen.includes(w)) seen.splice(seen.indexOf(w), 1);
+  return {got, timed: "responseStatus" in window.PerformanceResourceTiming.prototype};
+});
 """
 bad = False
 
@@ -191,6 +200,23 @@ def opened():
     )
 
 
+def capture(m):
+    """The page's errors from here on, and the proof that this Firefox records them, before step f counts on it."""
+    try:
+        m.call("WebDriver:ExecuteScript", {"script": ERRORS, "args": []})
+        r = m.call("WebDriver:ExecuteScript", {"script": PROBE, "args": [PROBE_PATH, PROBE_MARK]})
+    except RuntimeError as e:  # a script Firefox refused: this check's FAIL, and step d's others still run
+        say(False, f"d. the page's errors are caught from here on: {e!r}")
+        return
+    did = ["recorded" if ok else "NOT recorded" for ok in r["got"]]
+    say(
+        r["got"] == [True, True],
+        f"d. the page's errors are caught from here on: a test request the server answers 404 {did[0]}, a test"
+        f" console.error {did[1]} (both then dropped, for step f); the requests before this, by their status in"
+        f" resource timing: {'read' if r['timed'] else 'unread, as this Firefox has no responseStatus'}",
+    )
+
+
 def rendered():
     """The page in that browser: its text as Firefox shows it, and what WebGL drew."""
     m = Marionette()
@@ -209,6 +235,7 @@ def rendered():
             f'd. the page rendered in it: "{title}" at {url}, and the advisor\'s box reads: '
             + (" | ".join(text.splitlines()) or "nothing"),
         )
+        capture(m)  # this check's first look at the page: its errors count from here
         gl = m.call("WebDriver:ExecuteScript", {"script": WEBGL, "args": []})
         if not gl.get("renderer"):
             say(False, "d. WebGL: " + ("a canvas with no WebGL context" if gl.get("canvas") else "no canvas"))
@@ -373,6 +400,8 @@ def counted(hud, what):
 
 
 def installed(tab):
+    global caught_from
+    caught_from = "step d" if tab.js(CAPTURING) else "step f"  # a page step d did not see has no capture yet
     tab.js(ERRORS)
     done = ("✓ Installed Claude Code ", "✗ The installer failed")  # the advisor began it as the page first opened
     top = until(lambda: tab.lines("#chat-top"), lambda t: any(x.startswith(done) for x in t), 16 * MIN) or []
@@ -509,7 +538,7 @@ def records(tab):
     for f in (".local/bin/claude", ".claude/agents/smoke-tester.md", ".claude/skills/fresh-install-check/SKILL.md"):
         say(os.path.exists(os.path.join(HOME, f)), f"f. 8. ~/{f} is in ubuntu's HOME")
     errors = tab.js(ERRORS)
-    say(errors == [], f"f. 8. the page logged no error during step f: {errors or 'none'}")
+    say(errors == [], f"f. 8. the page logged no error from {caught_from} on: {errors or 'none'}")
 
 
 STEPS = [
@@ -540,19 +569,20 @@ def first_run(screen):
         m.close()
 
 
-if sys.argv[1] == "page":
-    parts = [
-        (opened, (), "d. a browser opened it"),
-        (rendered, (), "d. the page in it"),
-        (shot, sys.argv[2:], "d. the screen"),
-    ]
-elif sys.argv[1] == "tabs":
-    parts = [(tabs, (), "e. the re-run's tab")]
-else:
-    parts = [(first_run, sys.argv[2:], "f. the first run")]
-for part, args, what in parts:
-    try:
-        part(*args)
-    except Exception as e:  # any error is this check's FAIL
-        say(False, f"{what}: {e!r}")
-sys.exit(1 if bad else 0)
+if __name__ == "__main__":  # imported, as tests/integration/test_linux_browser.py does, it runs no check
+    if sys.argv[1] == "page":
+        parts = [
+            (opened, (), "d. a browser opened it"),
+            (rendered, (), "d. the page in it"),
+            (shot, sys.argv[2:], "d. the screen"),
+        ]
+    elif sys.argv[1] == "tabs":
+        parts = [(tabs, (), "e. the re-run's tab")]
+    else:
+        parts = [(first_run, sys.argv[2:], "f. the first run")]
+    for part, args, what in parts:
+        try:
+            part(*args)
+        except Exception as e:  # any error is this check's FAIL
+            say(False, f"{what}: {e!r}")
+    sys.exit(1 if bad else 0)

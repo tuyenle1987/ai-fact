@@ -133,3 +133,83 @@ test("a first visit opens the advisor by itself: it checks Claude Code and the s
   await expect(page.locator("#chat-msgs")).toBeEmpty();
   await expect(page.locator("#adv-guide")).toBeVisible();
 });
+
+// tests/linux/page_errors.js: the page's errors as the Linux install check records them (tests/linux/browser.py). Each
+// error the Mac check's listeners catch, as the ones at the top of this file do, it must record too.
+const linuxErrors = readFileSync(new URL("../../tests/linux/page_errors.js", import.meta.url), "utf8"); // a function body
+const capture = (page: Page) => page.evaluate<string[]>(`(function () {\n${linuxErrors}\n})()`); // run as Marionette runs it
+
+test("the Linux check's capture records each error the Mac check catches, and failed requests from before it", async ({ page }) => {
+  let answer: (value: void) => void = () => {};
+  const held = new Promise<void>((done) => {
+    answer = done;
+  });
+  await page.route("**/api/limits", (r) => r.fulfill({ status: 500, body: "{}" })); // the page asks it as it loads
+  await page.route("**/api/e2e-500", (r) => r.fulfill({ status: 500, body: "{}" }));
+  await page.route("**/api/e2e-held", async (r) => {
+    await held;
+    await r.fulfill({ status: 500, body: "{}" });
+  });
+  await advisorSeen(page);
+  await page.goto("/");
+  await expect(page.locator("#city-hud")).toContainText("5 buildings"); // loaded, so /api/limits has answered
+  await page.evaluate(() => void fetch("/api/e2e-held")); // asked before the capture runs, answered after
+  await capture(page);
+  await capture(page); // a second run installs nothing more
+  answer();
+  await page.evaluate(() => {
+    void fetch("/api/e2e-500");
+    const img = document.createElement("img");
+    img.src = "/e2e-missing.png"; // the server answers 404
+    document.body.append(img);
+    new Image().src = "/e2e-detached.png"; // in no document: its error event never reaches window
+    setTimeout(() => {
+      throw new Error("e2e-thrown");
+    });
+    void Promise.reject(new Error("e2e-rejected"));
+    console.error("e2e-console", 7);
+  });
+  const marks = [
+    "/api/limits",
+    "e2e-held",
+    "e2e-500",
+    "e2e-missing.png",
+    "e2e-detached.png",
+    "e2e-thrown",
+    "e2e-rejected",
+    "e2e-console",
+  ];
+  const unseen = (got: string[], of = marks) => of.filter((m) => !got.some((g) => g.includes(m)));
+  await expect.poll(() => unseen(errors)).toEqual([]); // each fails the Mac check
+  // a request's status in resource timing, responseStatus: Chrome 109 and Firefox 129 on. Without it, 3 go unseen
+  const timed = await page.evaluate(() => "responseStatus" in PerformanceResourceTiming.prototype);
+  const recorded = timed ? marks : marks.filter((m) => !["/api/limits", "e2e-held", "e2e-detached.png"].includes(m));
+  await expect.poll(async () => unseen(await capture(page), recorded)).toEqual([]);
+  const once = [
+    "fetch GET /api/e2e-500 answered 500",
+    "img /e2e-missing.png failed to load",
+    "error: Uncaught Error: e2e-thrown",
+    "unhandled rejection: Error: e2e-rejected",
+    "console.error: e2e-console 7",
+  ];
+  if (timed) once.push("fetch /api/limits answered 500", "fetch /api/e2e-held answered 500", "img /e2e-detached.png answered 404");
+  expect((await capture(page)).sort()).toEqual(once.sort());
+  // step d's test of the capture (PROBE in browser.py, the text Firefox runs): it finds its two entries, and drops only them
+  const probe = /^PROBE = """\n([\s\S]*?)^"""/m.exec(readFileSync(new URL("../../tests/linux/browser.py", import.meta.url), "utf8"));
+  if (!probe) throw new Error("no PROBE in tests/linux/browser.py");
+  const args = JSON.stringify(["/api/e2e-probe", "e2e-probe's console.error"]); // a path the server has no route for: 404
+  expect(await page.evaluate(`(function () {\n${probe[1]}\n}).apply(null, ${args})`)).toEqual({ got: [true, true], timed });
+  expect((await capture(page)).sort()).toEqual(once.sort());
+  errors = errors.filter((e) => ![...marks, "e2e-probe"].some((m) => e.includes(m))); // this test's own: any other still fails it
+});
+
+test("the Linux check's capture skips a 404 for /favicon.ico, as the Mac check does", async ({ page }) => {
+  await advisorSeen(page);
+  await page.goto("/"); // no page.route: under it, a request for /favicon.ico is in resource timing with status 0, or not at all
+  await expect(page.locator("#city-hud")).toContainText("5 buildings");
+  await page.evaluate(() => void (new Image().src = "/favicon.ico")); // as the browser asks for the page's icon itself
+  // answered 404, in resource timing, where the capture reads it
+  const statuses = (name: string) => performance.getEntriesByName(name).map((e) => (e as PerformanceResourceTiming).responseStatus);
+  await expect.poll(() => page.evaluate(statuses, new URL("/favicon.ico", page.url()).href)).toContain(404);
+  expect(await capture(page)).toEqual([]);
+});
