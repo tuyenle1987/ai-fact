@@ -1279,6 +1279,11 @@ def _act(action: str, ident: str) -> dict[str, Any]:
                 if made_here(s)
                 else f"{s} is gone, or is no longer a playbook this app made, so the rule was not added"
             )
+            if not err:  # this Apply is not an edit made elsewhere: rules offered with this one stay applicable
+                after = hashlib.sha256((paths.skills_dir() / s / "SKILL.md").read_text(errors="replace").encode())
+                for x in rules:
+                    if x["status"] == "proposed" and x["where"] == s and x.get("base") == r.get("base"):
+                        x["base"] = after.hexdigest()
         elif action != "dismiss-rule":
             err = write_lessons(rules)
         if err:

@@ -384,7 +384,9 @@ when that draft was installed with a count (Install sets `again`), for its momen
 
 The clicks are three more actions of `POST /api/playbooks/act`: `apply-rule`, `dismiss-rule` and
 `remove-rule`. Apply for a playbook checks its marker again, then goes through `learn()`, the path a
-meeting's change takes, so it refuses a playbook that changed since `base`. Apply for every task,
+meeting's change takes, so it refuses a playbook that changed since `base`. After it writes, the
+waiting rules that shared its `base` get the new text's hash, so rules offered together all apply.
+Apply for every task,
 and Remove, rebuild this app's block in `~/.claude/CLAUDE.md` (`write_lessons()`) from the applied
 every-task rules, as bytes. A marker is a whole line; any markers but none, or one start before one
 end, are refused. `playbooks/claude-md.json` keeps what the first write added before the block (a

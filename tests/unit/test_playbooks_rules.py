@@ -352,6 +352,34 @@ def test_apply_is_refused_and_writes_nothing_when_the_playbook_changed_after_the
     assert rules()[0]["status"] == "proposed"
 
 
+def test_two_rules_offered_for_one_playbook_both_apply_one_after_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    f = ours("deploy-steps")
+    pb.dump("moments.json", [stuck("m1", DAY1), stuck("m2", DAY2), stuck("m3", DAY1), stuck("m4", DAY2)])
+    smoke = rule_group("deploy-steps", "Run the smoke test after deploy.", name="smoke test", ids=["m3", "m4"])
+    answers(monkeypatch, rule_group("deploy-steps", "Tag the release first."), smoke)
+    pb.discover()
+    first, second = rules()
+    assert pb.act("apply-rule", first["id"]) == {"ok": True}
+    assert pb.act("apply-rule", second["id"]) == {"ok": True}, "the first Apply is not a change made elsewhere"
+    assert pb.learned_rules(f.read_text()) == ["- Tag the release first.", "- Run the smoke test after deploy."]
+    assert [r["status"] for r in rules()] == ["applied", "applied"]
+
+
+def test_a_rule_offered_before_a_hand_edit_stays_refused_after_another_rule_applies() -> None:
+    f = ours("deploy-steps")
+    waiting("r-old", "Tag the release first.", "deploy-steps", base=hashlib.sha256(f.read_text().encode()).hexdigest())
+    f.write_text(f.read_text() + "a line a person added\n")
+    edited = hashlib.sha256(f.read_text().encode()).hexdigest()
+    waiting("r-new", "Run the smoke test after deploy.", "deploy-steps", base=edited)
+    assert pb.act("apply-rule", "r-new") == {"ok": True}
+    assert pb.act("apply-rule", "r-old") == {
+        "ok": False,
+        "error": "deploy-steps changed after this discovery run, so this isn't the change shown here. "
+        "Dismiss it: a later discovery run can propose it again",
+    }
+    assert pb.learned_rules(f.read_text()) == ["- Run the smoke test after deploy."]
+
+
 @pytest.mark.parametrize("lost", ["its marker", "the whole playbook"])
 def test_apply_is_refused_and_writes_nothing_when_the_playbook_is_no_longer_one_this_app_made(lost: str) -> None:
     f = ours("deploy-steps")

@@ -239,7 +239,8 @@ of two places:
 
 - **One playbook this app made**, when the lesson is about one kind of job. Apply adds the line to
   that playbook's "Learned from runs" section. Apply refuses if the playbook changed after the rule
-  was offered, is gone, or no longer carries this app's marker.
+  was offered, is gone, or no longer carries this app's marker. Applying another rule offered with
+  it does not count as a change.
 - **Every task**, when the lesson can go wrong on any kind of work. Apply writes the line into
   `~/.claude/CLAUDE.md`, which Claude Code reads on every task.
 
