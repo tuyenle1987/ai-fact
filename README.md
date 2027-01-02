@@ -64,8 +64,9 @@ to build the page, and the **Claude Code CLI** (`claude`) for actually running
 playbooks/workflows.
 
 Your data lives in `~/.ai-fact` (or `$AI_FACT_HOME`): `config.json`, `runs/`, `logs/`
-(run logs, reports, each task's board, `<slug>__<KEY>.board.jsonl`, and each agent's chat,
-`chats/<agent>.jsonl`), `playbooks/`, `index.db`, `runs.jsonl`. The code folder holds only
+(run logs, reports, each task's board, `<slug>__<KEY>.board.jsonl`, each agent's chat,
+`chats/<agent>.jsonl`, and `playbook-reads.jsonl`, one line per library playbook a workflow step
+read), `playbooks/`, `index.db`, `runs.jsonl`. The code folder holds only
 code, so it can live anywhere. Install from the UI writes the absolute path of the installed
 `ai-fact` command into the launchd job, and your `AI_FACT_HOME` when the server runs with one.
 
@@ -276,11 +277,25 @@ version of ai-fact shows no count, as nothing was counted for it.
 Main Hall → Playbooks opens on the **library**: every playbook in `~/.claude/skills`, whoever
 wrote it. Type in the filter box and, a quarter second after the last key, the library shows the
 50 that fit your words best, a word in a playbook's name counting above one in its description.
-Click a playbook to read its `SKILL.md` under it. The box still filters the other lists too.
+Common words such as "the", "for" and "this" are left out, so words that are all common find
+nothing. A word of 3 or more letters also finds the longer words it starts: "deplo" finds
+"deploy". A 2-letter word such as PR or CI finds only itself. With the local embedder on (the
+`[vector]` extra, as for memory), the library also finds playbooks by meaning and merges the two
+lists. Over 50 playbooks, the list's header says how many it shows of how many: type to find the
+rest. Click a playbook to read its `SKILL.md` under it. The box still filters the other lists too.
+
+`ai-fact playbooks search <words>` prints the 10 that fit best, one per line (folder, name, the
+start of its description), or one line saying no playbook fits.
+
+A playbook's folder may be a link, as Claude Code allows. A `SKILL.md` that is itself a link out
+of its folder is left out. One that cannot be read is left out too, and reading it says so in one
+line.
 
 The index is `library.db` in the data dir, apart from `index.db`, and only a cache of the skills
-folder: delete it and it is built again. It sees a new, changed or removed playbook within a
-minute, and at once when this app installs or archives one.
+folder: delete it and it is built again. With the embedder on, it also keeps a vector of each
+playbook's name and description, made again for every playbook when another kind of embedder
+(model2vec, fastembed, sentence-transformers) takes over. It sees a new, changed or removed
+playbook within a minute, and at once when this app installs or archives one.
 
 ## Safety
 
@@ -330,11 +345,19 @@ in its meeting holds the meeting again. Once the meeting is over the place is cl
 a task stopped while it decides where to go next starts over at step 1. A gate saves its
 own step, so continuing the task runs that step again once you have acted.
 
-Each step's prompt also names up to 5 playbooks from the library that fit the step, best
-first, one line each (name, folder, the start of its description), never the workflow's own,
-and tells the agent to read one with `ai-fact playbooks read <slug>` if it fits: a step's agent
-has Bash and no Skill tool, and only a step given the list may run that command. A step that
-nothing fits gets no list, and a library that fails never stops a step.
+Each step's prompt also names up to 5 playbooks from the library that may fit the step, best
+first, one line each (name, folder, the start of its description), never the workflow's own. One
+word a step shares with a playbook, common words aside, can put that playbook on the list even
+when it does not fit. A step gets no list when no playbook shares such a word with it and, with
+the embedder on, none is near it in meaning. While the library holds a playbook other than the
+workflow's own, the prompt also tells the agent to search it in its own words once it has read
+the ticket, with `ai-fact playbooks search <words>`, and to read one that fits with
+`ai-fact playbooks read <workflow> <KEY> <step> <slug>`. A step's agent has Bash and no Skill
+tool, so these two commands are how it finds and reads a playbook. Its read command names its
+own task and step, so a ticket key cannot widen it. Each such read adds a line to
+`logs/playbook-reads.jsonl`.
+`ai-fact playbooks read <slug>`, as you run it, records nothing. A library that fails never
+stops a step.
 
 In the Factory, a building's agents stand at it: an agent works in a building when it runs
 one of its steps. Agents that run no step walk about. Drag a walking agent onto a building

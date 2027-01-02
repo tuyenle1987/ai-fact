@@ -61,7 +61,7 @@ def orchestrate(ctx: typer.Context) -> None:
 
 @app.command("playbooks", cls=RawArgs, context_settings=PASS_THROUGH)
 def playbooks_job(ctx: typer.Context) -> None:
-    """Grow playbooks from real work, or read one: playbooks discover | prune | read <slug>."""
+    """Grow playbooks from real work, or find and read one: playbooks discover | prune | search <words> | read <slug>."""
     playbooks.main(ctx.args)
 
 

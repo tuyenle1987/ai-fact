@@ -38,6 +38,8 @@ def got(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ["orchestrate", "fix-bugs", "PROJ-1"],
         ["playbooks", "discover"],
         ["playbooks", "read", "deploy-check"],
+        ["playbooks", "read", "ship", "PROJ-8", "2", "deploy-check"],
+        ["playbooks", "search", "roll", "out", "--help"],
         ["memory", "recall", "dev", "what", "-k", "3", "--since-days", "1"],
         ["memory", "recall", "dev", "--help"],
         ["knowledge", "add", "a fact", "--space", "s", "--topic", "t", "--source", "x", "--ref", "u", "--tags", "z"],
@@ -172,6 +174,7 @@ def test_setup_warns_when_claude_is_missing_and_says_the_advisor_installs_it(
 GH_USAGE = (
     "usage: ai-fact connector github gh <read-verb> ...  |  ai-fact connector github git -C <dir> <read-verb> ..."
 )
+PB_USAGE = "usage: ai-fact playbooks discover | prune | search <words...> | read [<factory> <KEY or -> <step>] <slug>\n"
 
 
 @pytest.mark.parametrize(
@@ -179,8 +182,8 @@ GH_USAGE = (
     [
         (["run"], 2, "usage: ai-fact run <slug> [TICKET_KEY]\n"),
         (["orchestrate"], 2, "usage: ai-fact orchestrate <slug> [KEY]\n"),
-        (["playbooks"], 1, "usage: ai-fact playbooks discover | prune | read <slug>\n"),
-        (["playbooks", "mine"], 1, "usage: ai-fact playbooks discover | prune | read <slug>\n"),
+        (["playbooks"], 1, PB_USAGE),
+        (["playbooks", "mine"], 1, PB_USAGE),
         (["progress", "w", "PROJ-1"], 2, "usage: ai-fact progress <slug> <key> <step> [who] [status]\n"),
         (["memory", "remember", "dev"], 2, "nothing to remember\n"),
         (["knowledge", "drop"], 2, "unknown command: drop\n"),

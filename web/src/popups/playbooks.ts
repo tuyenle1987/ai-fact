@@ -52,6 +52,7 @@ export async function openPlaybooks(): Promise<void> {
     });
   };
   // the library: every playbook in ~/.claude/skills, the best 50 for the box's words, a click shows one's text
+  const LIB_ROWS = 50;
   let lib: Library = { total: 0, items: [] },
     installed: Draft[] = [],
     asked = 0,
@@ -100,8 +101,9 @@ export async function openPlaybooks(): Promise<void> {
       const disc = installed.find((i) => i.slug === x.slug);
       return `<div class="item pb-lib-row" data-slug="${esc(x.slug)}"><span style="flex:1;min-width:0">${disc ? `<span class="nm pb-lib-open" style="cursor:pointer;text-decoration:underline">${esc(x.name)}</span> <span class="pill">from discovery</span>` : `<span class="nm">${esc(x.name)}</span>`}<br><span class="meta">${esc((x.description || "").slice(0, 120))}${disc ? ` · used ${disc.uses}× in the last 30 days${seenAgain(disc)}` : ""}</span></span></div>`;
     });
+    const count = lib.total > LIB_ROWS ? `${lib.items.length} of ${lib.total} playbooks · type to find the rest` : `${lib.total} playbook${lib.total === 1 ? "" : "s"}`;
     el.innerHTML = lib.total
-      ? `<div style="font-weight:700;margin:10px 0 4px">Library · ${lib.total} playbook${lib.total === 1 ? "" : "s"}</div><div class="list">${rows.join("") || '<div class="empty">No playbook matches.</div>'}</div>`
+      ? `<div style="font-weight:700;margin:10px 0 4px">Library · ${count}</div><div class="list">${rows.join("") || '<div class="empty">No playbook matches.</div>'}</div>`
       : "";
     const empty = maybeId("pb-empty");
     if (empty) empty.style.display = lib.total ? "none" : "";
@@ -124,7 +126,7 @@ export async function openPlaybooks(): Promise<void> {
     const mine = ++asked;
     let r: Library | undefined;
     try {
-      r = await getJSON<Library>("/api/playbooks/library?" + query({ q: field("pb-find").value, n: "50" }));
+      r = await getJSON<Library>("/api/playbooks/library?" + query({ q: field("pb-find").value, n: String(LIB_ROWS) }));
     } catch {
       // show the empty library
     }

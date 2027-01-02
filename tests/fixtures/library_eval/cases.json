@@ -1,0 +1,238 @@
+{
+ "fit": [
+  {
+   "step": "Check the release before it goes out, then watch it after.",
+   "ticket": "PROJ-101 Ship version 3.2 of the billing service to production tonight.",
+   "slug": "deploy-checklist"
+  },
+  {
+   "step": "Verify in prod, then draft the ticket close.",
+   "ticket": "PROJ-102 The search service deploy went out at noon; confirm production is healthy.",
+   "slug": "deploy-checklist"
+  },
+  {
+   "step": "Get production back to the last good version.",
+   "ticket": "PROJ-103 Release 5.1 broke sign-up for everyone; put 5.0 back.",
+   "slug": "rollback-release"
+  },
+  {
+   "step": "Review the PR diff. List the must-fix issues, or say LOOKS GOOD.",
+   "ticket": "PROJ-104 Add retries with backoff to the email sender.",
+   "slug": "code-review"
+  },
+  {
+   "step": "Look over the open pull request and leave comments.",
+   "ticket": "PROJ-105 Pull request 88 adds a cache to the product page.",
+   "slug": "code-review"
+  },
+  {
+   "step": "Reproduce the bug or trace the root cause from logs/data. Read-only.",
+   "ticket": "PROJ-106 test_checkout_total fails about one run in ten on CI but never on a laptop.",
+   "slug": "flaky-test-triage"
+  },
+  {
+   "step": "Find out why this test is unreliable.",
+   "ticket": "ABC-107 The login test sometimes times out in the nightly run.",
+   "slug": "flaky-test-triage"
+  },
+  {
+   "step": "Write the release notes for this ticket.",
+   "ticket": "PROJ-108 Release 2.4 of the mobile app: everything merged since 2.3.",
+   "slug": "release-notes"
+  },
+  {
+   "step": "Draft the user-facing changelog.",
+   "ticket": "PROJ-109 Say what changed in the March release for the customer newsletter.",
+   "slug": "release-notes"
+  },
+  {
+   "step": "Triage the alert. Pin the blast radius read-only. Is it real and ongoing?",
+   "ticket": "PROJ-110 The payments API returns 500 for about 20% of requests since 14:05.",
+   "slug": "incident-triage"
+  },
+  {
+   "step": "Read the ticket. Pin the service + time window. Gate: already built, decided against, or not real? If so STOP and report.",
+   "ticket": "PROJ-111 Outage: nobody can log in to the web app; it started ten minutes ago.",
+   "slug": "incident-triage"
+  },
+  {
+   "step": "Root-cause it against ground truth and draft the incident notes.",
+   "ticket": "PROJ-112 Tuesday's two-hour outage of the order service: write it up for the team.",
+   "slug": "postmortem"
+  },
+  {
+   "step": "Write the incident review.",
+   "ticket": "PROJ-113 We lost queued jobs during the failover; document what happened and what we change.",
+   "slug": "postmortem"
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "PROJ-114 Add a nullable time zone column to the users table, which has 40 million rows.",
+   "slug": "database-migration"
+  },
+  {
+   "step": "Plan the schema change and how to undo it.",
+   "ticket": "ABC-115 Split the address field into street, city and postcode columns.",
+   "slug": "database-migration"
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "PROJ-116 Upgrade the web framework from 4.2 to 5.0.",
+   "slug": "dependency-update"
+  },
+  {
+   "step": "Bump the packages the scanner flagged.",
+   "ticket": "PROJ-117 Three npm packages we use have known vulnerabilities; update them.",
+   "slug": "dependency-update"
+  },
+  {
+   "step": "Update the docs for this change.",
+   "ticket": "PROJ-118 The config file moved to ~/.config/app; the README still names the old place.",
+   "slug": "docs-update"
+  },
+  {
+   "step": "Address the must-fix issues and push.",
+   "ticket": "PROJ-119 Review comment: the setup guide and the API reference still describe the removed --legacy flag.",
+   "slug": "docs-update"
+  },
+  {
+   "step": "Read the ticket. Restate the ask and pin what it touches. Gate: already built or decided against?",
+   "ticket": "PROJ-120 Partners need a way to list their invoices over the API, a page at a time.",
+   "slug": "api-endpoint-design"
+  },
+  {
+   "step": "Reproduce the bug or trace the root cause from logs/data. Read-only.",
+   "ticket": "PROJ-121 The dashboard takes 9 seconds to load since last week's release.",
+   "slug": "performance-profiling"
+  },
+  {
+   "step": "Find where the time goes.",
+   "ticket": "ABC-122 The export endpoint got three times slower and its memory keeps growing.",
+   "slug": "performance-profiling"
+  },
+  {
+   "step": "Check this change for security problems before it merges.",
+   "ticket": "PROJ-123 New upload endpoint saves each file under the name the user sends.",
+   "slug": "security-review"
+  },
+  {
+   "step": "Read the ticket. Pin the service + time window. Gate: already built, decided against, or not real? If so STOP and report.",
+   "ticket": "PROJ-124 An API key for the maps provider was pushed to a public repo.",
+   "slug": "secret-rotation"
+  },
+  {
+   "step": "Reproduce the bug or trace the root cause from logs/data. Read-only.",
+   "ticket": "PROJ-125 A customer says the cart empties itself when they switch from phone to laptop.",
+   "slug": "bug-reproduction"
+  },
+  {
+   "step": "Trace it through the logs.",
+   "ticket": "PROJ-126 Find every request that hit 'connection reset' yesterday between 2 and 3 pm.",
+   "slug": "log-search"
+  },
+  {
+   "step": "Pull my open PRs with new review comments or red CI. Address the comments, fix CI, push.",
+   "ticket": "PROJ-127 The build on main is red since the Node version bump: the lint job cannot find its cache.",
+   "slug": "ci-build-fix"
+  },
+  {
+   "step": "Plan the rollout.",
+   "ticket": "PROJ-128 Turn on the new checkout for 5% of users first, then for everyone.",
+   "slug": "feature-flag-rollout"
+  },
+  {
+   "step": "Get the new hire running.",
+   "ticket": "PROJ-129 Maria starts Monday: she needs the repos, the tools and the app running on her machine.",
+   "slug": "dev-environment-setup"
+  },
+  {
+   "step": "Validate end-to-end: revert test, run the gates. Prove it works.",
+   "ticket": "PROJ-130 Screen reader users cannot reach the checkout button with the keyboard.",
+   "slug": "accessibility-audit"
+  },
+  {
+   "step": "Write a failing test, then the smallest fix. Open a draft PR.",
+   "ticket": "PROJ-131 On phones the price table runs off the right edge of the screen.",
+   "slug": "css-layout-fix"
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "PROJ-132 Fill the new country column for the 3 million existing customers from their addresses.",
+   "slug": "data-backfill"
+  },
+  {
+   "step": "Write the handover for the next shift.",
+   "ticket": "PROJ-133 End of my on-call week: two open incidents and a deploy still rolling out.",
+   "slug": "on-call-handoff"
+  },
+  {
+   "step": "Triage the alert. Pin the blast radius read-only. Is it real and ongoing?",
+   "ticket": "PROJ-134 The disk space alert fires every night at 2 am and clears by itself; nobody acts on it.",
+   "slug": "alert-tuning"
+  },
+  {
+   "step": "Find out why the report is slow.",
+   "ticket": "PROJ-135 The monthly sales report query takes 40 seconds on the orders table.",
+   "slug": "slow-query-fix"
+  },
+  {
+   "step": "Add tests for the new code.",
+   "ticket": "PROJ-136 The discount calculator has no tests; cover rounding and expired coupons.",
+   "slug": "unit-tests"
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "PROJ-137 Split the 3000-line utils module into smaller ones without changing behaviour.",
+   "slug": "safe-refactor"
+  },
+  {
+   "step": "Read the support post. Classify: real bug / not a bug / other team / needs info.",
+   "ticket": "PROJ-138 A customer was charged twice for one order and wants an answer today.",
+   "slug": "support-reply"
+  },
+  {
+   "step": "Find where the money goes.",
+   "ticket": "PROJ-139 The cloud bill went up 30% last month; find what grew.",
+   "slug": "cloud-cost-review"
+  },
+  {
+   "step": "Address the must-fix issues and push.",
+   "ticket": "PROJ-140 My branch conflicts with main in the router and its tests after the big rename.",
+   "slug": "merge-conflict"
+  }
+ ],
+ "none": [
+  {
+   "step": "Read the ticket. Restate the ask and pin what it touches. Gate: already built or decided against?",
+   "ticket": "ABC-201 Translate the app's menus and buttons into German."
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "ABC-202 Add a birthday greeting banner to the profile page."
+  },
+  {
+   "step": "Write the script.",
+   "ticket": "ABC-203 Turn our markdown meeting notes into one PDF."
+  },
+  {
+   "step": "Build it, smallest change + tests. Open a draft PR.",
+   "ticket": "ABC-204 Add a copy-link button next to each shared document."
+  },
+  {
+   "step": "Draft the agenda.",
+   "ticket": "ABC-205 Plan the team offsite in May: venue, travel and a rough schedule."
+  },
+  {
+   "step": "Write the job post.",
+   "ticket": "ABC-206 We are hiring a second designer; draft the posting for the careers page."
+  },
+  {
+   "step": "Summarize the findings.",
+   "ticket": "ABC-207 Go through last week's eight user interviews and pull out the top complaints."
+  },
+  {
+   "step": "Book the room.",
+   "ticket": "ABC-208 Reserve a meeting room for sprint planning every other Monday."
+  }
+ ]
+}

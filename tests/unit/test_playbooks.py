@@ -1,6 +1,7 @@
 """playbooks.py's building blocks: the state files, reading SKILL.md files, the 'Learned from runs' rules,
 the live log of a claude job, and the one claude call every job makes."""
 
+import datetime
 import json
 import threading
 from pathlib import Path
@@ -364,11 +365,97 @@ def test_a_message_in_text_blocks_is_read_as_one_line() -> None:
 # ---------- the command ----------
 
 
-@pytest.mark.parametrize("argv", [[], ["bogus"], ["read"], ["read", "a", "b"]])
+USAGE = "usage: ai-fact playbooks discover | prune | search <words...> | read [<factory> <KEY or -> <step>] <slug>"
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["bogus"], ["read"], ["read", "a", "b"], ["read", "a", "b", "c"], ["read", *"abcde"], ["search"]]
+)
 def test_the_command_needs_a_job(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as e:
         pb.main(argv)
-    assert e.value.code == "usage: ai-fact playbooks discover | prune | read <slug>"
+    assert e.value.code == USAGE
+
+
+def playbook(slug: str, description: str) -> Path:
+    f = paths.skills_dir() / slug / "SKILL.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f"---\nname: {slug}\ndescription: {description}\n---\n1. do it\n")
+    return f
+
+
+def test_search_prints_the_best_10_a_line_each_slug_name_and_the_start_of_the_description(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for i in range(12):
+        playbook(f"deploy-{i:02}", f"deploys service {i} " + "x" * 200)
+    playbook("cron-fix", "moves a cron job")
+    pb.main(["search", "deploy", "the", "service"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"deploy-{i:02}\tdeploy-{i:02}\t" + f"deploys service {i} {'x' * 200}"[:150] for i in range(10)]
+
+
+def test_search_that_nothing_fits_says_so_in_one_line_and_exits_0(capsys: pytest.CaptureFixture[str]) -> None:
+    playbook("deploy-check", "checks a release")
+    pb.main(["search", "translate", "the", "menus"])
+    pb.main(["search", "do", "it", "with", "this"])
+    assert capsys.readouterr().out == "no playbook fits those words\n" * 2
+
+
+def reads() -> list[dict[str, Any]]:
+    f = paths.logs_dir() / "playbook-reads.jsonl"
+    return [json.loads(ln) for ln in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_a_steps_read_prints_the_playbook_and_records_it_and_a_persons_read_records_nothing(
+    sandbox: Sandbox, capsys: pytest.CaptureFixture[str]
+) -> None:
+    f = playbook("deploy-check", "checks a release")
+    sandbox.spec("ship", {"steps": [{"who": "a1", "name": "dev", "do": "build"}, {"who": "a2", "name": "rev"}]})
+    pb.main(["read", "ship", "PROJ-8", "2", "deploy-check"])
+    assert capsys.readouterr().out == f.read_text()
+    [line] = reads()
+    assert line | {"at": ""} == {
+        "at": "",
+        "factory": "ship",
+        "key": "PROJ-8",
+        "step": 2,
+        "who": "rev",
+        "playbook": "deploy-check",
+    }
+    assert datetime.datetime.fromisoformat(line["at"]).tzinfo is not None
+    pb.main(["read", "deploy-check"])
+    assert capsys.readouterr().out == f.read_text()
+    assert len(reads()) == 1, "a person's read records nothing"
+    pb.main(["read", "../ship", "-", "1", "deploy-check"])  # cleaned as the board cleans them: no ticket
+    assert reads()[-1] | {"at": ""} == line | {"key": "", "step": 1, "who": "dev", "at": ""}
+
+
+def test_a_read_that_cannot_be_recorded_still_prints_the_playbook(capsys: pytest.CaptureFixture[str]) -> None:
+    f = playbook("deploy-check", "checks a release")
+    paths.logs_dir().parent.mkdir(parents=True, exist_ok=True)
+    paths.logs_dir().write_text("a file where the logs folder goes")
+    pb.main(["read", "ship", "PROJ-8", "1", "deploy-check"])
+    out = capsys.readouterr()
+    assert out.out == f.read_text()
+    assert out.err.startswith("(could not record this read: ")
+    assert len(out.err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["read", "ship", "PROJ-8", "two", "deploy-check"], "step must be a number"),
+        (["read", "ship", "PROJ-8", "1", "nope"], "no playbook nope in the library"),
+    ],
+)
+def test_a_steps_read_of_a_bad_step_or_an_unknown_playbook_says_so_and_records_nothing(
+    argv: list[str], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    playbook("deploy-check", "checks a release")
+    with pytest.raises(SystemExit) as e:
+        pb.main(argv)
+    assert (e.value.code, capsys.readouterr().out, reads()) == (said, "", [])
 
 
 def test_a_job_whose_claude_fails_stops_with_one_line(monkeypatch: pytest.MonkeyPatch) -> None:

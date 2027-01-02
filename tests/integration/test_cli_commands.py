@@ -22,6 +22,7 @@ def tools(sandbox: Sandbox) -> None:
 REFUSED_GH = (
     "refused: read-only connector (gh pr/issue/repo/run/search view/list, or git log/show/diff/status/... only)\n"
 )
+PB_USAGE = "usage: ai-fact playbooks discover | prune | search <words...> | read [<factory> <KEY or -> <step>] <slug>\n"
 
 
 @pytest.mark.parametrize(
@@ -30,9 +31,9 @@ REFUSED_GH = (
         (["run"], 2, "usage: ai-fact run <slug> [TICKET_KEY]\n", ""),
         (["orchestrate"], 2, "usage: ai-fact orchestrate <slug> [KEY]\n", ""),
         (["progress", "a", "b"], 2, "", "usage: ai-fact progress <slug> <key> <step> [who] [status]\n"),
-        (["playbooks"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
-        (["playbooks", "bogus"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
-        (["playbooks", "read"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
+        (["playbooks"], 1, "", PB_USAGE),
+        (["playbooks", "bogus"], 1, "", PB_USAGE),
+        (["playbooks", "read"], 1, "", PB_USAGE),
         (["memory", "--help"], 2, "", "need an agent name\n"),  # --help reaches the module, as it did
         (
             ["connector", "github"],

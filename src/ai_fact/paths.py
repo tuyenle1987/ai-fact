@@ -122,6 +122,11 @@ def advisor_log() -> Path:
     return logs_dir() / "advisor.jsonl"
 
 
+def playbook_reads() -> Path:
+    """Each library playbook a workflow step read: one {at, factory, key, step, who, playbook} line per read."""
+    return logs_dir() / "playbook-reads.jsonl"
+
+
 def chat_log(slug: str) -> Path:
     """An agent's chat in the page's chat box, as advisor_log keeps the advisor's. Its own folder: an agent may be
     named advisor."""

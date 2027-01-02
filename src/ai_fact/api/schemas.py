@@ -188,7 +188,10 @@ class PlaybookView(BaseModel):
 
 class Library(BaseModel):
     total: int = Field(description="how many playbooks the library holds: one per SKILL.md in the skills folder")
-    items: list[Skill] = Field(description="the best matches first; with no words to match, the first by name")
+    items: list[Skill] = Field(
+        description="the best matches first, by words and, with an embedder, by meaning; a blank q gives the first by "
+        "name, and a q of only common words (the, for, this) gives none"
+    )
 
 
 class LibraryText(BaseModel):

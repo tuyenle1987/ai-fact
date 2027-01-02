@@ -421,6 +421,17 @@ describe("the playbook library in Main Hall → Playbooks", () => {
     expect(document.querySelector('[data-id="t1"]')?.textContent).toContain("DAG means an Airflow job"); // the other lists stay
   });
 
+  it.each([
+    [50, "Library · 50 playbooks"],
+    [51, "Library · 50 of 51 playbooks · type to find the rest"],
+    [120, "Library · 50 of 120 playbooks · type to find the rest"],
+  ])("over 50 playbooks, its header says how many it shows of how many, and that typing finds the rest: %i", async (total, header) => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ slug: `s${i}`, name: `s${i}`, description: "a playbook" }));
+    vi.stubGlobal("fetch", replies({ "/api/playbooks/library": { total, items }, "/api/playbooks": OVERVIEW }));
+    await openPlaybooks();
+    expect(document.querySelector("#pb-lib > div")?.textContent).toBe(header);
+  });
+
   it("the filter box sends what you type to it about 250 ms after the last key, draws its rows, and still filters the other lists", async () => {
     const fetch = serveLibrary();
     await openPlaybooks();

@@ -136,19 +136,23 @@ def run_step(
     post: str = "",
     slug: str = "",
     looped: bool = False,
+    read: str = "",
 ) -> str:
     """One agent = one PERSISTENT, GLOBAL claude session (resumed every time it acts, across tasks), warm-started
     with its recent memory, the rules a person approved from this workflow's meetings, and the library's playbooks
     that fit its step, but for `slug`, the workflow's own. Falls back to a fresh session if a resume fails. `post`
-    is the command that posts to its task's board as this step: the one board command it may run. looped: the step
-    is in the workflow's review loop, and is told how the loop ends."""
+    is the command that posts to its task's board as this step: the one board command it may run. `read` reads a
+    library playbook as this step: it and the search command are the step's while the library holds a playbook
+    other than the workflow's own. looped: the step is in the workflow's review loop, and is told how it ends."""
     agent = step.get("name") or "agent"
     pre = ""
     with contextlib.suppress(Exception):
         pre = memory.recent_context(agent, step.get("do", ""))  # preload last 7 days + relevant
     fits: list[dict[str, str]] = []
+    others = False  # the library holds a playbook but the workflow's own: one the step may search for
     with contextlib.suppress(Exception):  # the library is a cache: its failure never stops a step
         fits = library.search(step.get("do", ""), 5, exclude=(slug,))
+        others = bool(read) and bool(fits or library.search("", 1, exclude=(slug,)))
     prompt = (
         f"You are {agent}. Ticket: {key or '(none)'}.\n\n"
         + (pre or "")
@@ -164,8 +168,13 @@ def run_step(
         + (
             "Playbooks in your library that may fit this step, best first:\n"
             + "".join(f"- {x['name']} ({x['slug']}): {x['description'][:150]}\n" for x in fits)
-            + f"If one fits, read it before you start: {playbooks.READ_COMMAND} <slug>\n"
             if fits
+            else ""
+        )
+        + (
+            "After you read the ticket, search the library in your own words: "
+            f"{playbooks.SEARCH_COMMAND} <words>\nIf one fits, read it before you start: {read} <slug>\n"
+            if others
             else ""
         )
         + (
@@ -180,8 +189,8 @@ def run_step(
         "STOP and reply starting with 'NEEDS YOU:'."
     )
     extra = [f"Bash({post} *)"] if post else []
-    if fits:  # the command the list names, and only with the list
-        extra.append(f"Bash({playbooks.READ_COMMAND} *)")
+    if others:  # the two commands the prompt names, and only then
+        extra += [f"Bash({playbooks.SEARCH_COMMAND} *)", f"Bash({read} *)"]
     if extra:  # a copy: the run spec's step is reused by every round of a loop
         step = {**step, "tools": [*(step.get("tools") or []), *extra]}
     return ask(step, prompt)
@@ -668,7 +677,8 @@ def main(argv: list[str] | None = None) -> NoReturn:
                 context = board.prompt_text(slug, key, lost)
             post = board.post_command(slug, key, n)
             # cleaned once, here: the reply also reaches the agent's memory and the meeting's prompts
-            out = board.clean(run_step(step, key, context, rules, post=post, slug=slug, looped=looped))
+            read = playbooks.read_command(slug, key, n)
+            out = board.clean(run_step(step, key, context, rules, post=post, slug=slug, looped=looped, read=read))
         outs[n] = (who, out)
         hist.append((n, who, out))  # every round of a loop, for the meeting
         lost.append(board.entry(who, out, step=n, kind="step"))

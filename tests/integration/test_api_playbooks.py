@@ -2,6 +2,7 @@
 the library: GET /api/playbooks/library and /api/playbooks/library/read."""
 
 import datetime
+import errno
 import json
 import os
 from collections.abc import Iterator
@@ -325,22 +326,50 @@ def test_reading_the_slug_the_library_lists_gives_that_playbook_whatever_its_fol
 
 
 @pytest.mark.parametrize(
-    ("slug", "why"), [("", "no playbook"), ("nope", "no playbook"), ("linked", "outside"), ("file-linked", "outside")]
+    ("slug", "why"),
+    [
+        ("", "no playbook"),
+        ("nope", "no playbook"),
+        ("file-linked", "refusing file-linked: its SKILL.md links out of its folder"),
+        ("loop", f"cannot read loop: {os.strerror(errno.ELOOP)}"),
+    ],
 )
-def test_reading_an_unknown_playbook_or_one_outside_the_skills_folder_is_a_404(
+def test_reading_an_unknown_unreadable_or_linked_out_playbook_is_a_404(
     api: TestClient, tmp_path: Path, slug: str, why: str
 ) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "SKILL.md").write_text("---\nname: mine\n---\nnot the library's to show\n")
     paths.skills_dir().mkdir(parents=True)
-    (paths.skills_dir() / "linked").symlink_to(outside, target_is_directory=True)
     (paths.skills_dir() / "file-linked").mkdir()
     (paths.skills_dir() / "file-linked" / "SKILL.md").symlink_to(outside / "SKILL.md")
+    (paths.skills_dir() / "loop").symlink_to(paths.skills_dir() / "loop", target_is_directory=True)
     r = api.get("/api/playbooks/library/read", params={"slug": slug})
     assert r.status_code == 404
     assert why in r.json()["error"]  # the library's own answer, not the 404 of a path no route takes
     assert "not the library's to show" not in r.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+def test_reading_a_playbook_that_may_not_be_read_is_a_404(api: TestClient) -> None:
+    f = skill("mine", "kept to myself")
+    f.chmod(0)
+    try:
+        r = api.get("/api/playbooks/library/read", params={"slug": "mine"})
+    finally:
+        f.chmod(0o644)
+    assert (r.status_code, r.json()["error"]) == (404, f"cannot read mine: {os.strerror(errno.EACCES)}")
+
+
+def test_a_playbook_folder_that_is_a_link_is_listed_and_read(api: TestClient, tmp_path: Path) -> None:
+    shared = tmp_path / "deploy-check"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("---\nname: deploy-check\ndescription: checks a release\n---\n1. run it\n")
+    paths.skills_dir().mkdir(parents=True)
+    (paths.skills_dir() / "deploy-check").symlink_to(shared, target_is_directory=True)
+    assert library_slugs(api, "release") == ["deploy-check"]
+    r = api.get("/api/playbooks/library/read", params={"slug": "deploy-check"})
+    assert (r.status_code, r.json()) == (200, {"slug": "deploy-check", "text": (shared / "SKILL.md").read_text()})
 
 
 def test_a_skill_this_app_installs_or_archives_shows_in_the_library_at_once(api: TestClient) -> None:

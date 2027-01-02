@@ -17,7 +17,7 @@ src/ai_fact/
   runner.py         runs one watcher or workflow (what launchd calls)
   orchestrator.py   runs a workflow as a team, one claude session per step
   playbooks.py      grows playbooks from real work: discover, prune, team meetings
-  library.py        the playbook library: every SKILL.md in ~/.claude/skills, searchable, in library.db
+  library.py        the playbook library: every SKILL.md in ~/.claude/skills, found by words and meaning, in library.db
   memory.py         per-agent memory in SQLite, and `ai-fact memory`
   knowledge.py      the system-wide index, `ai-fact knowledge`
   progress.py       `ai-fact progress`: which step a workflow is on
@@ -60,9 +60,10 @@ logs/<slug>[__<KEY>].board.jsonl  a task's board: one post per line, kept like t
 logs/<slug>[__<KEY>].board.summary.json  a summary of a long board's oldest posts
 logs/advisor.jsonl        the advisor's chat: one message per line
 logs/chats/<agent>.jsonl  an agent's chat in the chat box: one message per line
+logs/playbook-reads.jsonl  each library playbook a workflow step read: one {at, factory, key, step, who, playbook} line
 playbooks/                what discovery found, drafts, proposals, the archive
 index.db                  agent memory, the system index and finished tasks' numbers ($AI_FACT_DB overrides it)
-library.db                the playbook library's index of ~/.claude/skills: a cache, built again when deleted
+library.db                the playbook library's index of ~/.claude/skills, and its vectors: a cache, built again when deleted
 runs.jsonl                one line per finished watcher or workflow run
 bin/ai-fact               what agents run when a prompt says `ai-fact ...`
 ```
@@ -84,7 +85,9 @@ on PATH), `AI_FACT_MODEL` (the embedder model), `AI_FACT_DB` (the database file)
 | `ai-fact run <slug> [KEY]` | runs one installed watcher or workflow now |
 | `ai-fact orchestrate <slug> [KEY]` | internal: the team run a workflow hands off to |
 | `ai-fact playbooks discover\|prune` | the playbook jobs |
-| `ai-fact playbooks read <slug>` | what a workflow step's agent calls to read a library playbook: prints its SKILL.md, or one line and exit 1 for an unknown slug or one whose SKILL.md is outside the skills folder; it never waits for a discovery or pruning run |
+| `ai-fact playbooks search <words...>` | the 10 library playbooks that fit the words best, one line each (slug, name, the first 150 characters of the description, tab-separated), or one line saying none fits, exit 0; it never waits for a discovery or pruning run |
+| `ai-fact playbooks read <slug>` | prints a library playbook's SKILL.md, or one line and exit 1 for an unknown slug, one that cannot be read, or one whose SKILL.md links out of its folder; it never waits for a discovery or pruning run |
+| `ai-fact playbooks read <factory> <KEY or -> <step> <slug>` | the same, as a workflow step's agent reads one: it also adds a line to `logs/playbook-reads.jsonl` (the step's name from the run spec, as `board post` finds it). A read that cannot be recorded still prints the playbook |
 | `ai-fact memory ...`, `ai-fact knowledge ...` | what agents call to remember and search |
 | `ai-fact progress <slug> <key> <step> [who] [status]` | what agents call to report a step |
 | `ai-fact board post <slug> <KEY or -> <step> <text...>`, `ai-fact board show <slug> <KEY or ->` | what an agent calls to post on its task's board; `show` prints it |
@@ -203,29 +206,33 @@ reach is up to the tool's own login, so give each login read access only.
 4. A workflow (`kind: workflow`) with steps starts `ai-fact orchestrate` as a child process.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
    `--resume` after), handed the task's board (below): what the steps before it said and what
-   anyone posted. The agent's persona file goes on every turn (made, resumed, or a meeting's
-   forked copy), read as it is then. On Claude Code 2.1.267 or newer the turn also gets
+   anyone posted. The agent's persona file goes on every turn (made, resumed, or a meeting's forked
+   copy), read as it is then. On Claude Code 2.1.267 or newer the turn also gets
    `--system-prompt-snapshot off`, as the advisor's does, so an edited persona reaches the next
-   turn; the version is asked once per run. Its prompt also lists the library's 5 best
-   matches for the step's `do` text, leaving out the workflow's own skill (its slug), and says
-   to read one with `ai-fact playbooks read <slug>` if it fits, since the agent runs with Bash
-   and no Skill tool;
-   a step given that list also gets the allow rule `Bash(ai-fact playbooks read *)`. No match
-   means no list and no rule, and a library error leaves both out. A review loop ends when a
-   step in it replies with LOOKS GOOD as its last non-empty line (any case, with Markdown marks,
-   the spaces around it and one trailing `.` or `!` taken off). That ends the round: the rest of
-   it does not run, the task goes on at the step after the loop, and the log says `(loop round R:
-   clean at step N, on to step M)`. A LOOKS GOOD earlier in a reply, or in "not LOOKS GOOD", does
-   not count. Each step in the loop gets one more prompt line saying so. With no such reply by
-   the loop's last step, the task goes back to its first step, up to the cap. After each agent
-   step the run saves its cursor, `runs/<slug>__<KEY>.state.json` (a temp file, then a rename):
-   the step a re-run starts at, the loop count, the replies so far and the workflow's `id`. So a
-   run killed during its steps starts again at the step it was on, and one killed in its meeting
-   holds the meeting again. A human step stops the run, and the next `ai-fact run` picks up
+   turn; the version is asked once per run. Its prompt also lists the library's 5 best matches for
+   the step's `do` text, leaving out the workflow's own skill (its slug); no match means no list.
+   While the library holds a playbook other than the workflow's own, the prompt also says to search
+   it in the agent's own words after reading the ticket, with `ai-fact playbooks search <words>`,
+   and to read one that fits with `ai-fact playbooks read <factory> <KEY or -> <step> <slug>`, since
+   the agent runs with Bash and no Skill tool. The step then gets two allow rules,
+   `Bash(ai-fact playbooks search *)` and
+   `Bash(ai-fact playbooks read <factory> <KEY or -> <step> *)`, the second built from the names
+   `board.post_command` cleans, so a ticket key cannot widen it and another task's read does not
+   match it. A library error leaves the list, the lines and the rules out. A review loop ends when a
+   step in it replies with LOOKS GOOD as its last non-empty line (any case, with Markdown marks, the
+   spaces around it and one trailing `.` or `!` taken off). That ends the round: the rest of it does
+   not run, the task goes on at the step after the loop, and the log says
+   `(loop round R: clean at step N, on to step M)`. A LOOKS GOOD earlier in a reply, or in "not
+   LOOKS GOOD", does not count. Each step in the loop gets one more prompt line saying so. With no
+   such reply by the loop's last step, the task goes back to its first step, up to the cap. After
+   each agent step the run saves its cursor, `runs/<slug>__<KEY>.state.json` (a temp file, then a
+   rename): the step a re-run starts at, the loop count, the replies so far and the workflow's `id`.
+   So a run killed during its steps starts again at the step it was on, and one killed in its
+   meeting holds the meeting again. A human step stops the run, and the next `ai-fact run` picks up
    after it; a reply that says NEEDS YOU stops it too, and the next run does that step again.
-   Resuming keeps the cursor until the next save replaces it, so a run killed right after it
-   resumes starts there again. A task that ends deletes it once its meeting is over, before the
-   decision below, so a run killed while it decides starts over at step 1. The cursor
+   Resuming keeps the cursor until the next save replaces it, so a run killed right after it resumes
+   starts there again. A task that ends deletes it once its meeting is over, before the decision
+   below, so a run killed while it decides starts over at step 1. The cursor
    keeps the workflow's `id`: when another workflow making the same slug was installed since,
    the run stops without resuming and keeps it, until the page runs the task again (which
    installs the task's own workflow first). A cursor or run-spec with no `id` (an older page
@@ -370,14 +377,33 @@ it cannot read gets it).
 The playbook library (`library.py`) keeps `library.db` in the data dir: one row per
 `~/.claude/skills/*/SKILL.md` (slug, name, description, mtime) and an FTS5 table over name and
 description. A refresh stats every file, re-reads only the new or changed ones (by mtime), and
-drops the rows of removed ones. A search refreshes at most once a minute per process; an Install
-that writes a skill's files, and every Playbooks click, force one. `GET /api/playbooks/library?q=&n=`
-gives `{total, items}`: each run of letters and digits in `q`, quoted, any one matching, ranked by
-bm25 with a word in the name weighing as much as 10 in the description, ties by name; a `q` with no
-words lists the first by name. `n` is 50 unless given, 1 to 200. `GET /api/playbooks/library/read?slug=`
-gives one SKILL.md by the slug the library lists, its folder's name as it is, as
-`ai-fact playbooks read <slug>` takes it too, or a 404 for an unknown slug or one whose SKILL.md
-resolves outside the skills folder, as the runner refuses a skillPath there.
+drops the rows of removed ones, and of ones it may no longer read, since a chmod keeps the mtime.
+When `memory.get_embedder()` loads, it also keeps one vector per
+row of its name and description, in memory's pack format with the embedder's name: a refresh
+embeds the new or changed rows, and every row again when the embedder's name differs from the one
+stored. A search refreshes at most once a minute per process; an Install that writes a skill's
+files, and every Playbooks click, force one. `GET /api/playbooks/library?q=&n=` gives
+`{total, items}`. A word of `q` is a run of letters and digits, at least 2 long, that is not one of
+66 common English words (`STOP_WORDS`: "the", "for", "this" and the like). A word of 3 or more also
+matches the longer words it starts (an FTS5 prefix query), a 2-letter one only itself. The words,
+quoted, any one matching, rank by bm25 with a word in the name weighing as much as 10 in the
+description, ties by name. With an embedder, the best 30 by words and the best 30 by meaning (the
+cosine of `q`'s vector to each row's, at or above `FLOOR`, set from the test set below) merge by
+reciprocal rank fusion: a playbook scores the sum of 1/(60 + its rank) over the lists it is in, ties
+by name, then slug. Without an embedder, or when it fails, the words alone rank. A blank `q` lists
+the first by name; a `q` with no word left lists none. `n` is 50 unless given, 1 to 200.
+`GET /api/playbooks/library/read?slug=` gives one SKILL.md by the slug the library lists, its
+folder's name as it is, as `ai-fact playbooks read` takes it too. The folder may be a link, as
+Claude Code loads one; its `SKILL.md` must be a file in that folder once the folder's link is
+followed. A `SKILL.md` that links out of its folder is neither listed nor read, and an unknown
+slug or one that cannot be read (no permission, a link loop) is a 404, or one line from the
+command.
+
+`tests/fixtures/library_eval/` is a test set for the search: 30 sample playbooks, 40 cases (a step's
+text and a ticket's) that name the playbook that fits, and 8 that none fits. `tests/unit/test_library_eval.py`
+asserts the top-5 hit rate and how many no-fit cases get a list, as measured, as floors: by words in
+`make check`, and by meaning and words where model2vec and its model load with no network, where it
+also asserts that no no-fit case gets a meaning match at or above `FLOOR`.
 
 ## Playbook discovery
 
@@ -446,7 +472,8 @@ from a click on its figure in the city: it opens by itself on load while Claude 
 signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
 the server. Main Hall → Playbooks (`popups/playbooks.ts`) opens on the library: its one filter box
 filters the page's lists at once and asks `/api/playbooks/library` 250 ms after the last key, and a
-click on a library row shows that SKILL.md under it, as text, never HTML. To work on it, run
+click on a library row shows that SKILL.md under it, as text, never HTML. Over 50 playbooks, the
+library's header says how many it shows of how many, and that typing finds the rest. To work on it, run
 `npm run dev` in `web/` (a watching build) next to
 `uv run ai-fact serve`. There is no Vite dev server on purpose: its page would POST from another origin, and the
 server refuses those.

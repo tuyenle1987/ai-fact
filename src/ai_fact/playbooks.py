@@ -3,7 +3,10 @@
   ai-fact playbooks discover   new stuck moments from Claude Code session logs -> groups seen on 2 days ->
                                  a draft playbook (or glossary term, or one-line rule) per group -> tested -> patched once
   ai-fact playbooks prune      monthly: merge / delete / trim proposals for the playbooks it made
-  ai-fact playbooks read <slug>  print a library playbook's SKILL.md: how a workflow step's agent reads one
+  ai-fact playbooks search <words...>  the 10 library playbooks that fit the words best, one line each
+  ai-fact playbooks read <slug>  print a library playbook's SKILL.md
+  ai-fact playbooks read <factory> <KEY or -> <step> <slug>  the same, as a workflow step's agent reads one: each
+                                 read adds a line to logs/playbook-reads.jsonl
 
 A person installs drafts and applies proposals and rules from the UI. State: ~/.ai-fact/playbooks/.
 """
@@ -29,8 +32,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from ai_fact import board, knowledge, memory, paths
 from ai_fact import claude as claude_cmd
-from ai_fact import knowledge, memory, paths
 
 MARK = "<!-- made with ai-fact -->"
 EVERY = "every task"  # where a rule goes when it can go wrong on any work: this app's block in ~/.claude/CLAUDE.md
@@ -1293,24 +1296,63 @@ def _act(action: str, ident: str) -> dict[str, Any]:
     return {"ok": False, "error": f"unknown action {action}"}
 
 
-# + a slug: how a workflow step's agent reads a library playbook, as it runs with Bash and no Skill tool
+# how a workflow step's agent finds and reads a library playbook, as it runs with Bash and no Skill tool
 READ_COMMAND = "ai-fact playbooks read"
+SEARCH_COMMAND = "ai-fact playbooks search"
+USAGE = "usage: ai-fact playbooks discover | prune | search <words...> | read [<factory> <KEY or -> <step>] <slug>"
+
+
+def read_command(slug: str, key: str, step: int) -> str:
+    """The read command of a task's step, + a playbook's slug: cleaned as board.post_command cleans its names, so
+    a ticket key cannot widen the rule built from it."""
+    s, k = paths.clean_names(slug, key)
+    return f"{READ_COMMAND} {s} {k or '-'} {step}"
+
+
+def record_read(slug: str, key: str, step: int, playbook: str) -> None:
+    """One line of logs/playbook-reads.jsonl: which step of which task read which playbook."""
+    s, k = paths.clean_names(slug, key)
+    line = {"at": now(), "factory": s, "key": k, "step": step, "who": board._who(s, step), "playbook": playbook}
+    f = paths.playbook_reads()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "a") as fh:
+        fh.write(json.dumps(line) + "\n")
 
 
 def main(argv: list[str] | None = None) -> None:
     jobs = {"discover": discover, "prune": prune}
     args = sys.argv[1:] if argv is None else argv
     cmd = args[0] if args else ""
-    if cmd == "read" and len(args) == 2:  # before the job lock: a discovery run can hold it for many minutes
+    # search and read before the job lock: a discovery run can hold it for many minutes
+    if cmd == "search" and len(args) > 1:
         from ai_fact import library  # here, not at the top: library imports this module
 
+        found = library.search(" ".join(args[1:]), 10)
+        for x in found:
+            print(f"{x['slug']}\t{x['name']}\t{x['description'][:150]}")
+        if not found:
+            print("no playbook fits those words")
+        return
+    if cmd == "read" and len(args) in (2, 5):
+        from ai_fact import library
+
         try:
-            sys.stdout.write(library.read(args[1]))
+            step = int(args[3]) if len(args) == 5 else 0
+        except ValueError:
+            sys.exit("step must be a number")
+        try:
+            text = library.read(args[-1])
         except library.NotFound as e:
             sys.exit(str(e))
+        if len(args) == 5:
+            try:
+                record_read(args[1], args[2], step, args[4])
+            except Exception as e:  # a read the log missed is still a read: the agent gets its playbook
+                print(f"(could not record this read: {e})", file=sys.stderr)
+        sys.stdout.write(text)
         return
     if cmd not in jobs:
-        sys.exit("usage: ai-fact playbooks discover | prune | read <slug>")
+        sys.exit(USAGE)
     with locked("job"):
         try:
             jobs[cmd]()

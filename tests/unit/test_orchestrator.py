@@ -415,7 +415,11 @@ def test_rules_that_cannot_be_read_do_not_stop_the_run(
 
 KEYS: Step = {"who": "a1", "name": "dev", "do": "rotate the signing keys"}
 LIBRARY = "Playbooks in your library that may fit this step, best first:\n"
-READ = "If one fits, read it before you start: ai-fact playbooks read <slug>\n"
+SEARCH = "After you read the ticket, search the library in your own words: ai-fact playbooks search <words>\n"
+
+
+def read_line(slug: str, key: str, n: int) -> str:
+    return f"If one fits, read it before you start: ai-fact playbooks read {slug} {key} {n} <slug>\n"
 
 
 def skill(slug: str, description: str) -> None:
@@ -430,8 +434,15 @@ def allowed(argv: list[str]) -> list[str]:
     return argv[i : next(j for j in range(i, len(argv)) if argv[j].startswith("--"))]
 
 
+def lets(rule: str, command: str) -> bool:
+    """Whether a command starts with what a Bash(<words> *) rule names, then a space."""
+    m = re.fullmatch(r"Bash\((.+) \*\)", rule)
+    assert m, rule
+    return command.startswith(m.group(1) + " ")
+
+
 @pytest.mark.usefixtures("notes")
-def test_a_step_shown_library_playbooks_may_run_the_command_that_reads_one_and_a_step_shown_none_may_not(
+def test_a_step_may_search_the_library_and_read_a_playbook_as_its_own_task_when_it_holds_another_playbook(
     sandbox: Sandbox,
 ) -> None:
     skill("rotate-signing-keys", "rotates the signing keys with no downtime")
@@ -441,9 +452,63 @@ def test_a_step_shown_library_playbooks_may_run_the_command_that_reads_one_and_a
         c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"] and "--fork-session" not in c["argv"]
     ]
     assert f"{LIBRARY}- rotate-signing-keys (rotate-signing-keys): " in dev[-1], "the prompt, claude's last argument"
-    assert allowed(dev) == ["Bash(ai-fact board post keys PROJ-1 1 *)", "Bash(ai-fact playbooks read *)"]
+    assert allowed(dev) == [
+        "Bash(ai-fact board post keys PROJ-1 1 *)",
+        "Bash(ai-fact playbooks search *)",
+        "Bash(ai-fact playbooks read keys PROJ-1 1 *)",
+    ]
+    assert f"{SEARCH}{read_line('keys', 'PROJ-1', 1)}" in dev[-1]
     assert LIBRARY not in rev[-1], "nothing in the library fits reviewing"
-    assert allowed(rev) == ["Bash(ai-fact board post keys PROJ-1 2 *)"]
+    assert allowed(rev) == [
+        "Bash(ai-fact board post keys PROJ-1 2 *)",
+        "Bash(ai-fact playbooks search *)",
+        "Bash(ai-fact playbooks read keys PROJ-1 2 *)",
+    ], "its words may find one after it reads the ticket"
+    assert f"Your step: review it\n{SEARCH}{read_line('keys', 'PROJ-1', 2)}To tell the next" in rev[-1]
+
+
+@pytest.mark.parametrize("held", [[], ["keys"]])
+@pytest.mark.usefixtures("notes")
+def test_a_library_with_no_playbook_but_the_workflows_own_gives_no_search_and_no_read(
+    sandbox: Sandbox, held: list[str]
+) -> None:
+    for slug in held:
+        skill(slug, "rotate the signing keys: this workflow's own steps")
+    sandbox.spec("keys", {"steps": [KEYS]})
+    assert run("keys") == 0
+    [dev] = [c["argv"] for c in sandbox.claude_calls() if "--fork-session" not in c["argv"]]
+    assert allowed(dev) == ["Bash(ai-fact board post keys PROJ-1 1 *)"]
+    assert "playbooks search" not in dev[-1]
+    assert "playbooks read" not in dev[-1]
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_steps_read_rule_lets_it_read_as_its_own_task_and_never_as_another(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    skill("rotate-signing-keys", "rotates the signing keys with no downtime")
+    sandbox.spec("keys", {"steps": [KEYS, REV]})
+    assert run("keys", "PROJ-1 *) Bash(rm") == 0  # a key that tries to widen its rule
+    [dev] = agents.prompts("dev")
+    [command] = re.findall(r"^If one fits, read it before you start: (.+) <slug>$", dev, re.M)
+    assert command == "ai-fact playbooks read keys PROJ-1Bashrm 1"
+    rule = f"Bash({command} *)"
+    assert lets(rule, f"{command} rotate-signing-keys")
+    for other in (
+        "ai-fact playbooks read keys PROJ-2 1 rotate-signing-keys",
+        "ai-fact playbooks read keys PROJ-1Bashrm 2 rotate-signing-keys",
+        "ai-fact playbooks read keys PROJ-1Bashrm 12 rotate-signing-keys",
+        "ai-fact playbooks read keys2 PROJ-1Bashrm 1 rotate-signing-keys",
+        "ai-fact playbooks read keys - 1 rotate-signing-keys",
+        "ai-fact playbooks read rotate-signing-keys",
+        "ai-fact board post keys PROJ-1Bashrm 1 x",
+    ):
+        assert not lets(rule, other), other
+    capsys.readouterr()  # what the run printed
+    pb.main([*command.split()[2:], "rotate-signing-keys"])  # what the agent's exact command runs
+    assert capsys.readouterr().out == (paths.skills_dir() / "rotate-signing-keys" / "SKILL.md").read_text()
+    [line] = [json.loads(ln) for ln in (paths.logs_dir() / "playbook-reads.jsonl").read_text().splitlines()]
+    assert (line["factory"], line["key"], line["step"], line["who"]) == ("keys", "PROJ-1Bashrm", 1, "dev")
 
 
 @pytest.mark.usefixtures("notes")
@@ -457,7 +522,7 @@ def test_the_slug_a_steps_prompt_names_reads_that_playbook_with_the_command_the_
     [prompt] = agents.prompts("dev")
     [slug] = re.findall(r"^- Pdf_Tools \((.+)\): fills and merges pdf forms$", prompt, re.M)
     capsys.readouterr()  # what the run printed
-    pb.main(["read", slug])
+    pb.main(["read", "forms", "PROJ-1", "1", slug])
     assert capsys.readouterr().out == (paths.skills_dir() / "Pdf_Tools" / "SKILL.md").read_text()
 
 
@@ -476,7 +541,7 @@ def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_i
     [prompt] = agents.prompts("dev")
     block = prompt.split("Your step: rotate the signing keys\n", 1)[1]
     assert block.startswith(LIBRARY)
-    lines = block[len(LIBRARY) :].split(READ, 1)[0].splitlines()
+    lines = block[len(LIBRARY) :].split(SEARCH, 1)[0].splitlines()
     assert lines[0] == f"- rotate-signing-keys (rotate-signing-keys): {long[:150]}"
     assert len(lines) == 5
     assert all(
@@ -488,15 +553,15 @@ def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_i
 
 
 @pytest.mark.usefixtures("notes")
-def test_a_step_no_library_playbook_fits_gets_no_library_block(sandbox: Sandbox, agents: Agents) -> None:
+def test_a_step_no_library_playbook_fits_gets_no_list_but_may_still_search(sandbox: Sandbox, agents: Agents) -> None:
     skill("fix-nulls", "fix a null check")
     sandbox.spec("fix", {"steps": [DEV, REV]})
     assert run("fix") == 0
     [dev], [rev] = agents.prompts("dev"), agents.prompts("rev")
-    assert f"Your step: fix it\n{LIBRARY}- fix-nulls (fix-nulls): fix a null check\n{READ}To tell the next" in dev
-    assert "Your step: review it\nTo tell the next agents something" in rev
+    listed = f"{LIBRARY}- fix-nulls (fix-nulls): fix a null check\n"
+    assert f"Your step: fix it\n{listed}{SEARCH}{read_line('fix', 'PROJ-1', 1)}To tell the next" in dev
+    assert f"Your step: review it\n{SEARCH}{read_line('fix', 'PROJ-1', 2)}To tell the next" in rev
     assert "Playbooks in your library" not in rev
-    assert "playbooks read" not in rev
 
 
 @pytest.mark.usefixtures("notes")
@@ -516,6 +581,7 @@ def test_a_library_that_breaks_never_stops_a_step(
     [dev] = agents.prompts("dev")
     assert "Your step: fix it\n" in dev
     assert "Playbooks in your library" not in dev
+    assert "ai-fact playbooks" not in dev, "a search or a read there would fail as well"
 
 
 @pytest.mark.usefixtures("notes")

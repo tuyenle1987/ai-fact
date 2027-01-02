@@ -48,7 +48,12 @@ def search_library(q: str = "", n: str = "50") -> dict[str, Any]:
 @router.get(
     "/api/playbooks/library/read",
     response_model=LibraryText,
-    responses={404: {"model": Error, "description": "no such playbook, or its SKILL.md is outside the skills folder"}},
+    responses={
+        404: {
+            "model": Error,
+            "description": "no such playbook, one that cannot be read, or one whose SKILL.md links out of its folder",
+        }
+    },
 )
 def read_library(slug: str = "") -> Any:
     try:
