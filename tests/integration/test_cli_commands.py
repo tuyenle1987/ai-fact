@@ -30,8 +30,9 @@ REFUSED_GH = (
         (["run"], 2, "usage: ai-fact run <slug> [TICKET_KEY]\n", ""),
         (["orchestrate"], 2, "usage: ai-fact orchestrate <slug> [KEY]\n", ""),
         (["progress", "a", "b"], 2, "", "usage: ai-fact progress <slug> <key> <step> [who] [status]\n"),
-        (["playbooks"], 1, "", "usage: ai-fact playbooks discover | prune\n"),
-        (["playbooks", "bogus"], 1, "", "usage: ai-fact playbooks discover | prune\n"),
+        (["playbooks"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
+        (["playbooks", "bogus"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
+        (["playbooks", "read"], 1, "", "usage: ai-fact playbooks discover | prune | read <slug>\n"),
         (["memory", "--help"], 2, "", "need an agent name\n"),  # --help reaches the module, as it did
         (
             ["connector", "github"],

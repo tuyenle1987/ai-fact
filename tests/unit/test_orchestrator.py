@@ -389,13 +389,33 @@ def test_rules_that_cannot_be_read_do_not_stop_the_run(
 
 KEYS: Step = {"who": "a1", "name": "dev", "do": "rotate the signing keys"}
 LIBRARY = "Playbooks in your library that may fit this step, best first:\n"
-LOAD = "If one fits, load it with the Skill tool before you start.\n"
+READ = "If one fits, read it before you start: ai-fact playbooks read <slug>\n"
 
 
 def skill(slug: str, description: str) -> None:
     f = paths.skills_dir() / slug / "SKILL.md"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(f"---\nname: {slug}\ndescription: {description}\n---\n")
+
+
+def allowed(argv: list[str]) -> list[str]:
+    """The allow rules of one claude call: the values after --allowedTools, up to the next flag."""
+    i = argv.index("--allowedTools") + 1
+    return argv[i : next(j for j in range(i, len(argv)) if argv[j].startswith("--"))]
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_step_shown_library_playbooks_may_run_the_command_that_reads_one_and_a_step_shown_none_may_not(
+    sandbox: Sandbox,
+) -> None:
+    skill("rotate-signing-keys", "rotates the signing keys with no downtime")
+    sandbox.spec("keys", {"steps": [KEYS, REV]})
+    assert run("keys") == 0
+    dev, rev = [c["argv"] for c in sandbox.claude_calls() if "--fork-session" not in c["argv"]]
+    assert f"{LIBRARY}- rotate-signing-keys (rotate-signing-keys): " in dev[-1], "the prompt, claude's last argument"
+    assert allowed(dev) == ["Bash(ai-fact board post keys PROJ-1 1 *)", "Bash(ai-fact playbooks read *)"]
+    assert LIBRARY not in rev[-1], "nothing in the library fits reviewing"
+    assert allowed(rev) == ["Bash(ai-fact board post keys PROJ-1 2 *)"]
 
 
 @pytest.mark.usefixtures("notes")
@@ -413,7 +433,7 @@ def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_i
     [prompt] = agents.prompts("dev")
     block = prompt.split("Your step: rotate the signing keys\n", 1)[1]
     assert block.startswith(LIBRARY)
-    lines = block[len(LIBRARY) :].split(LOAD, 1)[0].splitlines()
+    lines = block[len(LIBRARY) :].split(READ, 1)[0].splitlines()
     assert lines[0] == f"- rotate-signing-keys (rotate-signing-keys): {long[:150]}"
     assert len(lines) == 5
     assert all(
@@ -421,6 +441,7 @@ def test_a_steps_prompt_names_the_5_library_playbooks_that_fit_it_best_but_not_i
     )
     assert "(keys)" not in prompt
     assert "cron-fix" not in prompt
+    assert "Skill tool" not in prompt, "a step's agent runs with Bash only"
 
 
 @pytest.mark.usefixtures("notes")
@@ -429,10 +450,10 @@ def test_a_step_no_library_playbook_fits_gets_no_library_block(sandbox: Sandbox,
     sandbox.spec("fix", {"steps": [DEV, REV]})
     assert run("fix") == 0
     [dev], [rev] = agents.prompts("dev"), agents.prompts("rev")
-    assert f"Your step: fix it\n{LIBRARY}- fix-nulls (fix-nulls): fix a null check\n{LOAD}To tell the next" in dev
+    assert f"Your step: fix it\n{LIBRARY}- fix-nulls (fix-nulls): fix a null check\n{READ}To tell the next" in dev
     assert "Your step: review it\nTo tell the next agents something" in rev
     assert "Playbooks in your library" not in rev
-    assert "Skill tool" not in rev
+    assert "playbooks read" not in rev
 
 
 @pytest.mark.usefixtures("notes")

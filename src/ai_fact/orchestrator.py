@@ -153,7 +153,7 @@ def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post
         + (
             "Playbooks in your library that may fit this step, best first:\n"
             + "".join(f"- {x['name']} ({x['slug']}): {x['description'][:150]}\n" for x in fits)
-            + "If one fits, load it with the Skill tool before you start.\n"
+            + f"If one fits, read it before you start: {playbooks.READ_COMMAND} <slug>\n"
             if fits
             else ""
         )
@@ -167,8 +167,11 @@ def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post
         "(billing or payments, a P1 incident, a design change, any prod write, or anything you're unsure of), "
         "STOP and reply starting with 'NEEDS YOU:'."
     )
-    if post:  # a copy: the run spec's step is reused by every round of a loop
-        step = {**step, "tools": [*(step.get("tools") or []), f"Bash({post} *)"]}
+    extra = [f"Bash({post} *)"] if post else []
+    if fits:  # the command the list names, and only with the list
+        extra.append(f"Bash({playbooks.READ_COMMAND} *)")
+    if extra:  # a copy: the run spec's step is reused by every round of a loop
+        step = {**step, "tools": [*(step.get("tools") or []), *extra]}
     return ask(step, prompt)
 
 

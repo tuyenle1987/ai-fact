@@ -364,11 +364,11 @@ def test_a_message_in_text_blocks_is_read_as_one_line() -> None:
 # ---------- the command ----------
 
 
-@pytest.mark.parametrize("argv", [[], ["bogus"]])
+@pytest.mark.parametrize("argv", [[], ["bogus"], ["read"], ["read", "a", "b"]])
 def test_the_command_needs_a_job(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as e:
         pb.main(argv)
-    assert e.value.code == "usage: ai-fact playbooks discover | prune"
+    assert e.value.code == "usage: ai-fact playbooks discover | prune | read <slug>"
 
 
 def test_a_job_whose_claude_fails_stops_with_one_line(monkeypatch: pytest.MonkeyPatch) -> None:

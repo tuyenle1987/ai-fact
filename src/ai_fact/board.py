@@ -147,7 +147,7 @@ def post_command(slug: str, key: str, step: int) -> str:
 
 
 def allow_rule(slug: str, key: str, step: int) -> str:
-    """The one extra rule an agent step gets: its own task's board, as its own step. The names are the
+    """The one board rule an agent step gets: its own task's board, as its own step. The names are the
     cleaned ones, so a ticket key cannot widen it."""
     return f"Bash({post_command(slug, key, step)} *)"
 

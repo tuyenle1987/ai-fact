@@ -37,6 +37,7 @@ def got(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ["run", "fix-bugs", "PROJ-1"],
         ["orchestrate", "fix-bugs", "PROJ-1"],
         ["playbooks", "discover"],
+        ["playbooks", "read", "deploy-check"],
         ["memory", "recall", "dev", "what", "-k", "3", "--since-days", "1"],
         ["memory", "recall", "dev", "--help"],
         ["knowledge", "add", "a fact", "--space", "s", "--topic", "t", "--source", "x", "--ref", "u", "--tags", "z"],
@@ -178,8 +179,8 @@ GH_USAGE = (
     [
         (["run"], 2, "usage: ai-fact run <slug> [TICKET_KEY]\n"),
         (["orchestrate"], 2, "usage: ai-fact orchestrate <slug> [KEY]\n"),
-        (["playbooks"], 1, "usage: ai-fact playbooks discover | prune\n"),
-        (["playbooks", "mine"], 1, "usage: ai-fact playbooks discover | prune\n"),
+        (["playbooks"], 1, "usage: ai-fact playbooks discover | prune | read <slug>\n"),
+        (["playbooks", "mine"], 1, "usage: ai-fact playbooks discover | prune | read <slug>\n"),
         (["progress", "w", "PROJ-1"], 2, "usage: ai-fact progress <slug> <key> <step> [who] [status]\n"),
         (["memory", "remember", "dev"], 2, "nothing to remember\n"),
         (["knowledge", "drop"], 2, "unknown command: drop\n"),

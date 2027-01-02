@@ -265,8 +265,9 @@ the runner.
 
 Each step's prompt also names up to 5 playbooks from the library that fit the step, best
 first, one line each (name, folder, the start of its description), never the workflow's own,
-and tells the agent to load one with the Skill tool if it fits. A step that nothing fits gets
-no list, and a library that fails never stops a step.
+and tells the agent to read one with `ai-fact playbooks read <slug>` if it fits: a step's agent
+has Bash and no Skill tool, and only a step given the list may run that command. A step that
+nothing fits gets no list, and a library that fails never stops a step.
 
 In the Factory, a building's agents stand at it: an agent works in a building when it runs
 one of its steps. Agents that run no step walk about. Drag a walking agent onto a building

@@ -3,6 +3,7 @@
   ai-fact playbooks discover   new stuck moments from Claude Code session logs -> recurring groups ->
                                  a draft playbook (or glossary term) per group -> tested -> patched once
   ai-fact playbooks prune      monthly: merge / delete / trim proposals for the playbooks it made
+  ai-fact playbooks read <slug>  print a library playbook's SKILL.md: how a workflow step's agent reads one
 
 A person installs drafts and applies proposals from the UI. State: ~/.ai-fact/playbooks/.
 """
@@ -1078,12 +1079,24 @@ def _act(action: str, ident: str) -> dict[str, Any]:
     return {"ok": False, "error": f"unknown action {action}"}
 
 
+# + a slug: how a workflow step's agent reads a library playbook, as it runs with Bash and no Skill tool
+READ_COMMAND = "ai-fact playbooks read"
+
+
 def main(argv: list[str] | None = None) -> None:
     jobs = {"discover": discover, "prune": prune}
     args = sys.argv[1:] if argv is None else argv
     cmd = args[0] if args else ""
+    if cmd == "read" and len(args) == 2:  # before the job lock: a discovery run can hold it for many minutes
+        from ai_fact import library  # here, not at the top: library imports this module
+
+        try:
+            sys.stdout.write(library.read(args[1]))
+        except library.NotFound as e:
+            sys.exit(str(e))
+        return
     if cmd not in jobs:
-        sys.exit("usage: ai-fact playbooks discover | prune")
+        sys.exit("usage: ai-fact playbooks discover | prune | read <slug>")
     with locked("job"):
         try:
             jobs[cmd]()

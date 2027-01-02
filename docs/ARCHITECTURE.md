@@ -83,6 +83,7 @@ on PATH), `AI_FACT_MODEL` (the embedder model), `AI_FACT_DB` (the database file)
 | `ai-fact run <slug> [KEY]` | runs one installed watcher or workflow now |
 | `ai-fact orchestrate <slug> [KEY]` | internal: the team run a workflow hands off to |
 | `ai-fact playbooks discover\|prune` | the playbook jobs |
+| `ai-fact playbooks read <slug>` | what a workflow step's agent calls to read a library playbook: prints its SKILL.md, or one line and exit 1 for an unknown slug or one whose SKILL.md is outside the skills folder; it never waits for a discovery or pruning run |
 | `ai-fact memory ...`, `ai-fact knowledge ...` | what agents call to remember and search |
 | `ai-fact progress <slug> <key> <step> [who] [status]` | what agents call to report a step |
 | `ai-fact board post <slug> <KEY or -> <step> <text...>`, `ai-fact board show <slug> <KEY or ->` | what an agent calls to post on its task's board; `show` prints it |
@@ -201,8 +202,10 @@ reach is up to the tool's own login, so give each login read access only.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
    `--resume` after), handed the task's board (below): what the steps before it said and what
    anyone posted. Its prompt also lists the library's 5 best matches for the step's `do` text,
-   leaving out the workflow's own skill (its slug), and says to load one with the Skill tool if
-   it fits; no match means no list, and a library error leaves the list out. A review loop
+   leaving out the workflow's own skill (its slug), and says to read one with
+   `ai-fact playbooks read <slug>` if it fits, since the agent runs with Bash and no Skill tool;
+   a step given that list also gets the allow rule `Bash(ai-fact playbooks read *)`. No match
+   means no list and no rule, and a library error leaves both out. A review loop
    repeats up to its cap. A human step stops the run, and the
    next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too. The cursor
    keeps the workflow's `id`: when another workflow making the same slug was installed since,
@@ -381,7 +384,7 @@ board post` (kind `post`, named after its step in the run-spec), the person post
 at most 4,000 characters: a step's reply keeps its end, where its summary is, and any other post
 keeps its start. Every agent step's prompt carries the newest posts that fit in 60,000 bytes of
 UTF-8, names, indents and the cut note included: claude gets the prompt as one argument, which
-Linux caps at 128 KiB. Its one extra allow rule, `Bash(ai-fact board post <slug> <KEY> <n> *)`
+Linux caps at 128 KiB. Its one board allow rule, `Bash(ai-fact board post <slug> <KEY> <n> *)`
 built from the cleaned names, lets it post only to its own task, as its own step. A key with no
 letter or digit counts as no ticket for the board command, the orchestrator (its state file and
 progress lines) and the server alike, so `-` in the command always means the task's no-ticket
