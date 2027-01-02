@@ -45,12 +45,17 @@ if [ "${1:-}" != --inside ]; then
     done
   }
   echo "Streaming the copy's files into a fresh $image${platform:+ for $platform}, with $said"
+  box=ai-fact-install-check-$$
+  # Ctrl+C: docker passes it to the box's init, which passes it to the check's process group (TINI_KILL_PROCESS_GROUP),
+  # and the check ends; if this script ends first, as on a third Ctrl+C, the box goes with it
+  trap 'docker kill "$box" >/dev/null 2>&1 || true' EXIT
   {
     printf '%s\n' "$token" # a builtin: its line is in no process's argv
     git ls-files -z --cached --others --exclude-standard |
       while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | # one deleted since is in no download
       COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf -
-  } | docker run --rm -i --init --name "ai-fact-install-check-$$" ${platform:+--platform "$platform"} "$image" bash -c '
+  } | docker run --rm -i --init -e TINI_KILL_PROCESS_GROUP=1 --name "$box" ${platform:+--platform "$platform"} \
+    "$image" bash -c '
       IFS= read -r token && mkdir ~ubuntu/ai-fact && tar -xf - -C ~ubuntu/ai-fact --no-same-owner &&
       chown -R ubuntu: ~ubuntu/ai-fact &&
       AI_FACT_CHECK_TOKEN=$token exec bash ~ubuntu/ai-fact/tests/linux/fresh-install.sh --inside' |
@@ -64,6 +69,10 @@ if [ "${1:-}" != --inside ]; then
 fi
 
 # Inside, as root. The user ubuntu runs install.sh in a login shell, as a new terminal would.
+# Ctrl+C on the host reaches this script's process group (TINI_KILL_PROCESS_GROUP): the check ends when the step it
+# waits on does. Without the trap, bash would go on to the next step when that step exits rather than dies, as
+# runuser, which runs browser.py, does: it exits 130
+trap 'exit 130' INT
 token=${AI_FACT_CHECK_TOKEN-} # the Claude token the stream began with, or none
 unset AI_FACT_CHECK_TOKEN     # out of every step's environment: step c hands it to the server's session alone
 home=~ubuntu
