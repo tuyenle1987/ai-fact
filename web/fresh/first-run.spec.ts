@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { counted } from "./errors";
 
 // The whole first run of the fresh install tests/mac/fresh-install.sh made, in Chrome with a real Claude: the advisor
 // installs Claude Code, the person signs in (or a Claude token did), then the setup guide, the settings, a new agent
@@ -36,7 +37,7 @@ test("a fresh install's whole first run: the advisor, an agent, a factory and a 
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
-    if (m.type() === "error" && !m.location().url.endsWith("/favicon.ico")) errors.push(m.text());
+    if (counted(m)) errors.push(m.text());
   });
   const base = opened()[0];
   const get = async <T>(path: string): Promise<T> => (await (await page.request.get(base + path)).json()) as T;

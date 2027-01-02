@@ -33,7 +33,7 @@ export function paintFactory(): void {
       <div id="fac-hud" style="position:absolute;top:12px;left:12px;z-index:4;background:#000a;color:#fff;border-radius:10px;padding:9px 13px;font-size:12.5px;line-height:1.5;pointer-events:none">
         <div style="font-weight:700;font-size:13px" id="hud-name"></div><div id="hud-step"></div><div id="hud-meta" style="opacity:.8"></div><div class="mana-bars">${manaHTML()}</div>
       </div>
-      <div id="fac-controls"style="position:absolute;left:0;right:0;bottom:0;z-index:6;background:#000b;color:#fff;padding:10px 14px">
+      <div id="fac-controls" style="position:absolute;left:0;right:0;bottom:0;z-index:6;background:#000b;color:#fff;padding:10px 14px">
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <button class="btn sm" id="fac-back">← Factory</button>
           <select id="fac-pick" style="max-width:200px;width:auto">${state.workflows.map((x) => `<option value="${x.id}" ${x.id === sel ? "selected" : ""}>${esc(x.name || "Untitled")}</option>`).join("")}</select>

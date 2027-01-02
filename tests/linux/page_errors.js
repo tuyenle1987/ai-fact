@@ -1,7 +1,7 @@
 // The page's errors from the first time this runs in it, as the Mac check's listeners catch them (web/fresh/
-// first-run.spec.ts): uncaught errors and rejections, console.error, failed loads, requests failed or answered 4xx/5xx.
-// A function body, as WebDriver's Execute Script runs a script: tests/linux/browser.py sends it as it is, and
-// web/e2e/page.spec.ts wraps it in a function. Each run returns every error so far; only the first installs.
+// first-run.spec.ts): uncaught errors and rejections, console.error, failed loads, requests failed (not a city poll
+// with no answer) or answered 4xx/5xx. A function body, as WebDriver's Execute Script runs it: tests/linux/browser.py
+// sends it as is, web/e2e/page.spec.ts wraps it in a function. Each run returns every error so far; the first installs.
 const w = window;
 if (!Array.isArray(w.pageErrors)) {
   const seen = (w.pageErrors = []),
@@ -12,6 +12,8 @@ if (!Array.isArray(w.pageErrors)) {
     const u = new URL(url, w.location.href);
     return u.origin === w.location.origin ? u.pathname + u.search : u.href;
   };
+  // the city's polls: the page catches one that fails (web/src/tasks.ts) and asks again 15 s on (web/src/waiting.ts)
+  const poll = (url) => ["/api/runs", "/api/progress"].includes(new URL(url, w.location.href).pathname);
   // in the capture phase: an element's failed load fires error at the element, and it does not bubble, so only this
   // phase sees it from window. A script's error fires at window itself
   w.addEventListener(
@@ -35,14 +37,15 @@ if (!Array.isArray(w.pageErrors)) {
   const fetch0 = w.fetch;
   w.fetch = function (input, init) {
     const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase(),
-      at = () => where((input && input.url) || String(input));
+      url = (input && input.url) || String(input),
+      at = () => where(url);
     return fetch0.apply(w, arguments).then(
       (r) => {
         if (!r.ok) seen.push(`fetch ${method} ${at()} answered ${r.status}`);
         return r;
       },
       (err) => {
-        seen.push(`fetch ${method} ${at()} failed: ${String(err)}`);
+        if (!poll(url)) seen.push(`fetch ${method} ${at()} failed: ${String(err)}`); // one answered 4xx/5xx counts, above
         throw err;
       },
     );

@@ -184,7 +184,8 @@ function message(who: string, text: string, hint = ""): void {
 
 /** A question asked before this open that is still being answered: it shows as asked, with thinking…, and read() is
  * asked every POLL_MS (again after a failed read) until the answer is in. Then the chat is drawn from that read, and
- * a question that did not go in shows with an error. False once the box is closed or open to someone else. */
+ * a question that did not go in shows with the error its turn failed with, or NO_ANSWER when the read has none for
+ * it. False once the box is closed or open to someone else. */
 async function answered(live: () => boolean, asking: string, read: () => Promise<ChatSoFar>): Promise<boolean> {
   const wait = byId("chat-wait");
   message("you", asking);
@@ -201,7 +202,7 @@ async function answered(live: () => boolean, asking: string, read: () => Promise
     const q = c.history.at(-2); // the question, when its answer went in after it
     if (q?.who !== "you" || q.text !== asking) {
       message("you", asking);
-      message("error", NO_ANSWER);
+      message("error", c.failed?.q === asking ? c.failed.error : NO_ANSWER);
     }
     return true;
   }

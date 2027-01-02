@@ -271,6 +271,11 @@ class Usage(Record):
 # ---------- the advisor ----------
 
 
+class FailedTurn(BaseModel):
+    q: str = Field(description="its question")
+    error: str = Field(description="what the turn answered: the error its POST got")
+
+
 class AdvisorStatus(BaseModel):
     canInstall: bool = Field(description="this is macOS or Linux, the systems the advisor installs Claude Code on")
     installed: bool = Field(description="`claude --version` ran")
@@ -280,6 +285,9 @@ class AdvisorStatus(BaseModel):
     signingIn: bool = Field(description="`claude auth login` is running")
     history: list[ChatLine] = Field(description="the chat's last 50 messages, oldest first")
     asking: str | None = Field(description="the question a turn is answering now, not yet in history; null when none")
+    failed: FailedTurn | None = Field(
+        description="the last turn, when it failed: its question and the error its request got; null when not"
+    )
 
 
 class AdvisorChat(BaseModel):
@@ -287,6 +295,9 @@ class AdvisorChat(BaseModel):
 
     history: list[ChatLine] = Field(description="the chat's last 50 messages, oldest first")
     asking: str | None = Field(description="the question a turn is answering now, not yet in history; null when none")
+    failed: FailedTurn | None = Field(
+        description="the last turn, when it failed: its question and the error its request got; null when not"
+    )
 
 
 class AdvisorInstall(BaseModel):

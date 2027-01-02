@@ -93,6 +93,10 @@ to done. Each makes a few small Claude calls on your account.
   in your browser. It stops at once on a Mac with Claude Code in `/opt/homebrew/bin` or
   `/usr/local/bin`, since a new user's ai-fact would use that one and install nothing.
 
+Each check fails on an error the page logs. A city poll (`/api/runs`, `/api/progress`) that got no
+answer is not one: the page catches it and asks again 15 seconds later. A poll answered with a
+status of 400 or more still fails the check.
+
 The Claude token stands in for your sign-in click: Claude Code reads it from
 `CLAUDE_CODE_OAUTH_TOKEN`, so the advisor finds it signed in and goes on to All set. Make it once:
 
@@ -135,12 +139,16 @@ your current setup: Claude Code's version and sign-in, counts, and names, but ne
 target or note, a setting's value, a login, a path or a file's contents. Start the setup guide
 walks you through it one step at a time. The session id is kept in `runs/advisor-session.json`
 and the chat in `logs/advisor.jsonl`, in the data dir. Clear, in the box (click it twice), deletes
-both, so your next question begins a new session.
+both and the advisor's memory (below), so your next question begins a new session and nothing you
+cleared comes back in a later prompt. If `index.db` cannot delete that memory, Clear says why and
+deletes nothing. Close the box while it answers and open it again: it shows your question with
+thinking…, then the answer, or the error the turn ended with (Claude Code too old, say).
 
 Like an agent, it keeps a memory in `index.db`. Each question it answers is saved there with the
-first 300 characters of the answer. A new question goes with up to 8 of those that match it,
-recalled as an agent's memory is (see [Agent memory](#agent-memory)). So it remembers earlier chats
-even when its session is lost. When its memory cannot be read or saved, it still answers.
+first 300 characters of the answer, before the answer shows. A new question goes with up to 8 of
+those that match it, recalled as an agent's memory is (see [Agent memory](#agent-memory)). So it
+remembers earlier chats even when its session is lost. When its memory cannot be read or saved, it
+still answers.
 
 On every turn it also reads this README and the architecture notes (`docs/ARCHITECTURE.md`), so
 it can answer how anything in ai-fact works. It runs with Claude Code's system-prompt snapshot off:
@@ -245,10 +253,13 @@ of two places:
 - **Every task**, when the lesson can go wrong on any kind of work. Apply writes the line into
   `~/.claude/CLAUDE.md`, which Claude Code reads on every task.
 
-A rule is not offered when it names a playbook this app did not make or one that is not installed,
-or when the same rule is already waiting, in use, or in that playbook. Its moments wait for a later
-run, unless a skill already covers their cause: then they count as covered by it, as they would
-with no rule.
+A rule's line and example are offered with no invisible characters (zero-width spaces, direction
+marks, tags), so the text you approve is the text written. A rule is not offered when it names a
+playbook this app did not make or one that is not installed, when the same line (ignoring case and
+spacing) is already waiting, or when that playbook has the line already. Its moments wait for a
+later run, unless a skill already covers their cause: then they count as covered by it, as they
+would with no rule. A rule with the same line as a rule in use (ignoring case and spacing too) is
+not offered either: its moments count as that rule's mistake seen again (below).
 
 In `~/.claude/CLAUDE.md` this app writes only between its two marker lines,
 `<!-- ai-fact lessons: start -->` and `<!-- ai-fact lessons: end -->`: the heading
@@ -256,18 +267,25 @@ In `~/.claude/CLAUDE.md` this app writes only between its two marker lines,
 the block at the end of the file after one blank line (and first a newline, if the file does not
 end with one), or makes the file if there is none. No other byte outside the markers changes. If a
 marker is missing, doubled or out of order, Apply and Remove refuse and change nothing: fix the
-markers by hand. Before each write, the old file is copied to `backups/` in the data dir, with the
-time in its name. A symlinked `CLAUDE.md` stays a link: the file it points to is written, and keeps
-its mode. **Remove**, under Rules in use, takes a rule out. When the last one goes, the block goes
+markers by hand. A `CLAUDE.md` you made read-only (or a link to a read-only file) is refused with
+a sentence saying so, and so is a link that loops back to itself: nothing is written and no backup
+is made. Once these checks pass, the old file is copied to `backups/` in the data dir, with the
+time in its name. The new text goes to a temp file beside it, which takes the old file's place only
+once it is whole: a write that fails part way (a full disk, say) removes the temp file, leaves the
+old file as it was, and says why in one sentence. A symlinked `CLAUDE.md` stays a link: the file it
+points to is written, and keeps its mode. **Remove**, under Rules in use, takes a rule out. When
+the last one goes, the block goes
 too. So does the blank line added before it, if nothing above the block changed since the first
 Apply, so a file you did not edit is as it was before the first Apply, byte for byte. Lines you
 added below the block stay. If you edited above the block or moved it, that blank line stays, and
 none of your lines is touched. A file this app made is deleted when nothing else is in it.
 
 After a fix, discovery counts how often the mistake comes back. Moments that repeat the mistake an
-applied rule was for count for that rule and start no new group. Moments on 2 days that a playbook
-installed from discovery already covers count for that playbook. Only moments after the rule was
-applied, or the playbook installed, count. Rules in use shows "seen again N× since, last
+applied rule was for (discovery names the rule, or writes its line again) count for that rule and
+start no new group. Moments on 2 days that a playbook installed from discovery already covers count
+for that playbook. Only moments after the rule was applied, or the playbook installed, count, and
+each counts once: a run stopped part way (by Ctrl+C, say) and run again does not count the same
+moments twice. Rules in use shows "seen again N× since, last
 <date>" or "not seen again since", and the library shows "seen again N× since installed" or
 "not seen again since installed" for a playbook from discovery. A playbook installed by an older
 version of ai-fact shows no count, as nothing was counted for it.

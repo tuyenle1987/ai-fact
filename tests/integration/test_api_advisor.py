@@ -97,6 +97,7 @@ def test_with_claude_code_installed_and_signed_in_the_status_says_so(api: TestCl
         "signingIn": False,
         "history": [],
         "asking": None,
+        "failed": None,
     }
 
 
@@ -215,6 +216,7 @@ def test_install_runs_claude_codes_official_installer_once_and_answers_with_the_
         "signingIn": False,
         "history": [],
         "asking": None,
+        "failed": None,
     }
     assert sandbox.curl_log.read_text() == "-fsSL https://claude.ai/install.sh\n"
     assert len(installer.runs.read_text().split()) == 1
@@ -615,7 +617,7 @@ def test_while_a_turn_runs_the_chat_names_its_question_and_then_holds_it_with_th
 ) -> None:
     with turning(api, monkeypatch, " what next? ") as done:
         r = api.get("/api/advisor/chat")
-        assert (r.status_code, r.json()) == (200, {"history": [], "asking": "what next?"})
+        assert (r.status_code, r.json()) == (200, {"history": [], "asking": "what next?", "failed": None})
         assert api.get("/api/advisor").json()["asking"] == "what next?", "the status says so too"
     answer = done[0].json()["answer"]
     for r in (api.get("/api/advisor/chat").json(), api.get("/api/advisor").json()):
@@ -654,7 +656,7 @@ def test_clearing_the_chat_deletes_it_and_its_session_so_the_next_turn_begins_a_
     r = api.delete("/api/advisor/chat")
     assert (r.status_code, r.json()) == (200, {"ok": True})
     assert (paths.advisor_log().exists(), paths.advisor_session_file().exists()) == (False, False)
-    assert api.get("/api/advisor/chat").json() == {"history": [], "asking": None}
+    assert api.get("/api/advisor/chat").json() == {"history": [], "asking": None, "failed": None}
     assert "answer" in api.post("/api/advisor/chat", json={"q": "two"}).json()
     argv = chat_calls(sandbox)[-1]
     new = json.loads(paths.advisor_session_file().read_text())["id"]
@@ -816,6 +818,111 @@ def test_a_memory_that_fails_never_stops_the_advisor_answering(
         ("you", "how do I add Slack?"),
         ("advisor", r["answer"]),
     ]
+
+
+def test_clear_deletes_the_advisors_memory_too_so_what_was_cleared_never_comes_back_in_a_prompt(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory.remember("dev", "Q: how do I add Slack? — A: dev says ask the admin", {}, kind="qa")  # an agent's own
+    memory.remember("__advisor__", "a note of the advisor's", {}, kind="note")  # every kind of its row goes
+    first = api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}).json()["answer"]
+    assert remembered() == [("qa", f"Q: how do I add Slack? — A: {first}"), ("note", "a note of the advisor's")]
+    assert api.delete("/api/advisor/chat").json() == {"ok": True}
+    assert remembered() == []
+    assert [r["text"] for r in memory.recall("dev", "", k=50)["results"]] == [
+        "Q: how do I add Slack? — A: dev says ask the admin"
+    ], "an agent's memory stays"
+    seen = record_turns(monkeypatch)
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "and the Slack channel?"}).json()
+    assert [MEMORY in kw["prompt"] for kw in seen] == [False], "the next prompt carries nothing from before the Clear"
+
+
+def test_a_clear_whose_memory_cannot_be_deleted_deletes_nothing_and_says_why(api: TestClient) -> None:
+    """index.db broken: recall fails on it too, so the advisor still answers, but a Clear cannot say the memory went."""
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "one"}).json()
+    paths.db_file().write_bytes(b"not a database\n" * 100)
+    r = api.delete("/api/advisor/chat")
+    assert (r.status_code, r.json()) == (500, {"error": "file is not a database"})
+    assert [m["text"] for m in advisor.history()][:1] == ["one"], "the chat stays"
+    assert paths.advisor_session_file().exists(), "and its session"
+
+
+def test_a_turn_is_remembered_in_the_hold_that_shows_its_answer_while_its_question_is_still_asked(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_save: list[tuple[bool, str | None, bool]] = []
+    real = memory.remember
+
+    def remember(*args: Any, **kw: Any) -> Any:
+        at_save.append((advisor.GUARD.locked(), advisor.ASKING.get("q"), paths.advisor_log().exists()))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(memory, "remember", remember)
+    assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
+    assert at_save == [(True, "hi", False)], "under the lock, still asking, and the answer not yet in the chat"
+
+
+def test_a_clear_as_soon_as_the_answer_shows_finds_the_turn_remembered_and_deletes_that_too(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's Clear comes on once a poll shows the answer: the save must be done by then, or it lands after."""
+    saving, go = threading.Event(), threading.Event()
+    real = memory.remember
+
+    def slow(*args: Any, **kw: Any) -> Any:  # as an embedder loading, or index.db busy with another writer
+        saving.set()
+        go.wait(10)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(memory, "remember", slow)
+    cleared: list[Any] = []
+
+    def page() -> None:  # polls as a box opened again mid-turn does, then clicks Clear
+        until(lambda: api.get("/api/advisor/chat").json()["history"], "the answer shows")
+        cleared.append(api.delete("/api/advisor/chat").json())
+
+    t = threading.Thread(target=lambda: api.post("/api/advisor/chat", json={"q": "how do I add Slack?"}))
+    t.start()
+    try:
+        assert saving.wait(10), "the turn answered and is saving it"
+        p = threading.Thread(target=page)
+        p.start()
+        p.join(0.5)
+        go.set()
+        p.join(20)
+    finally:
+        go.set()
+        t.join(20)
+    assert cleared == [{"ok": True}]
+    assert remembered() == [], "what was cleared never comes back in a prompt"
+
+
+def test_a_box_opened_again_while_a_turn_fails_reads_the_error_its_request_got(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_code(monkeypatch, "2.1.247")  # too old: before --restricted, which the advisor always passes
+    with turning(api, monkeypatch, "hi") as done:
+        assert api.get("/api/advisor/chat").json() == {"history": [], "asking": "hi", "failed": None}
+    said = "Claude Code 2.1.247 is too old for the advisor: update it with claude update, then ask again"
+    assert done[0].json() == {"error": said}
+    kept = {"history": [], "asking": None, "failed": {"q": "hi", "error": said}}
+    assert api.get("/api/advisor/chat").json() == kept
+    assert {k: api.get("/api/advisor").json()[k] for k in kept} == kept, "the status says so too"
+    assert api.delete("/api/advisor/chat").json() == {"ok": True}
+    assert api.get("/api/advisor/chat").json()["failed"] is None, "a Clear ends it"
+
+
+def test_the_failure_a_poll_reads_goes_when_the_next_turn_starts(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, said = claude.advisor_turn, "the advisor could not answer: error: overloaded"
+    monkeypatch.setattr(advisor.claude, "advisor_turn", lambda **kw: (1, "error: overloaded"))
+    assert api.post("/api/advisor/chat", json={"q": "one"}).json() == {"error": said}
+    assert api.get("/api/advisor/chat").json()["failed"] == {"q": "one", "error": said}
+    monkeypatch.setattr(advisor.claude, "advisor_turn", real)
+    with turning(api, monkeypatch, "two"):
+        assert api.get("/api/advisor/chat").json() == {"history": [], "asking": "two", "failed": None}
+    assert api.get("/api/advisor/chat").json()["failed"] is None
 
 
 def test_the_advisor_recalls_its_own_memory_and_never_an_agents(api: TestClient, sandbox: Sandbox) -> None:

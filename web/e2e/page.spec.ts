@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PerspectiveCamera, Vector3 } from "three";
+import { counted } from "../fresh/errors";
 
 // The sandbox playwright.config.ts made and pointed the server at.
 const sandbox = process.env.AI_FACT_E2E_SANDBOX as string;
@@ -310,6 +311,38 @@ test("the Linux check's capture skips a 404 for /favicon.ico, as the Mac check d
   const statuses = (name: string) => performance.getEntriesByName(name).map((e) => (e as PerformanceResourceTiming).responseStatus);
   await expect.poll(() => page.evaluate(statuses, new URL("/favicon.ico", page.url()).href)).toContain(404);
   expect(await capture(page)).toEqual([]);
+});
+
+test("the Linux and Mac checks skip a city poll that got no answer, which the page asks again, and count one answered 500", async ({ page }) => {
+  const logged: ConsoleMessage[] = [];
+  page.on("console", (m) => logged.push(m));
+  const marked = (url: URL, as: string) => url.searchParams.get("e2e") === as;
+  await page.route((url) => marked(url, "gone"), (r) => r.abort("connectionrefused")); // as while the server restarts
+  await page.route((url) => marked(url, "500"), (r) => r.fulfill({ status: 500, body: "{}" }));
+  await advisorSeen(page);
+  await page.goto("/");
+  await expect(page.locator("#city-hud")).toContainText("5 buildings");
+  await capture(page);
+  const asked = ["/api/runs?e2e=gone", "/api/progress?e2e=gone", "/api/runs?e2e=500", "/api/progress?e2e=500", "/api/e2e-poll?e2e=gone"];
+  await page.evaluate((urls) => urls.forEach((u) => void fetch(u).catch(() => {})), asked); // caught, as the page does
+  const recorded = [
+    "fetch GET /api/runs?e2e=500 answered 500",
+    "fetch GET /api/progress?e2e=500 answered 500",
+    "fetch GET /api/e2e-poll?e2e=gone failed: TypeError: Failed to fetch", // not a poll: it still counts
+  ];
+  await expect.poll(async () => (await capture(page)).sort()).toEqual(recorded.sort());
+  // each failed request is a console error in Chrome, and the Mac check's rule (fresh/errors.ts) reads each
+  const at = (m: ConsoleMessage) => asked.find((u) => m.location().url.endsWith(u));
+  await expect.poll(() => logged.filter((m) => m.type() === "error" && at(m)).length).toBe(asked.length);
+  const counts = Object.fromEntries(logged.filter((m) => m.type() === "error" && at(m)).map((m): [string, boolean] => [at(m) ?? "", counted(m)]));
+  expect(counts).toEqual({
+    "/api/runs?e2e=gone": false,
+    "/api/progress?e2e=gone": false,
+    "/api/runs?e2e=500": true,
+    "/api/progress?e2e=500": true,
+    "/api/e2e-poll?e2e=gone": true,
+  });
+  errors = errors.filter((e) => !e.includes("?e2e=")); // this test's own: any other still fails it
 });
 
 test("with connected factories the city draws for 3 s in WebGL with no page error, and a click on a factory still enters it", async ({ page }) => {

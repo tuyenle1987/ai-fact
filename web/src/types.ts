@@ -262,6 +262,7 @@ export interface ChatLine {
 export interface ChatSoFar {
   history: ChatLine[]; // the chat's last 50 messages, oldest first
   asking: string | null; // the question being answered now; null when none
+  failed?: { q: string; error: string } | null; // the advisor's last turn, when it failed: its question and error
 }
 
 export interface AgentChat extends ChatSoFar {

@@ -353,15 +353,21 @@ snapshot of the setup (counts and names; never a target, note, setting value, lo
 the question. A blank question or one over 4,000 characters is a 400 that writes nothing; a second
 turn while one runs is a 409. While a turn runs, its question is `asking` in `GET /api/advisor` and
 in `GET /api/advisor/chat`, the chat alone, which runs no claude, so the page polls it; its answer
-goes into the chat in one hold of the lock they read under, as an agent's does.
-`DELETE /api/advisor/chat` deletes the chat and `runs/advisor-session.json`, so the next turn begins
-a new session; while a turn runs it is a 409.
+goes into the chat in one hold of the lock they read under, as an agent's does. A turn that fails
+leaves its question and error as `failed` in both, set in the hold that ends `asking`, until the
+next turn starts or a Clear; `failed` is null otherwise.
+`DELETE /api/advisor/chat` deletes the advisor's memory rows (below), then the chat and
+`runs/advisor-session.json`, so the next turn begins a new session and recalls nothing from before;
+while a turn runs it is a 409, and when `index.db` will not delete the rows it is a 500 that
+deletes nothing.
 
 The advisor keeps a memory as agents do, in `index.db` under the scope `__advisor__`, as the system
 index is under `__system__`. Each turn recalls up to 8 of its rows for the question. Only when it
 finds some do they go between the snapshot and the question, under "This is your memory of earlier
-conversations with this person:". A turn that answered adds one `qa` row as its messages go into the
-chat log: the question and the first 300 characters of the answer. The recall and the save each
+conversations with this person:". A turn that answered adds one `qa` row, the question and the first
+300 characters of the answer, in the hold that ends `asking` and puts its messages in the chat log,
+before either: so the row is in before any read shows the answer, and a Clear after that read
+deletes it. The recall and the save each
 skip a failure, which an agent's recall does not: the advisor helps fix a broken install, so a
 broken `index.db` never stops it answering.
 
@@ -410,22 +416,27 @@ also asserts that no no-fit case gets a meaning match at or above `FLOOR`.
 `ai-fact playbooks discover` (`playbooks.py`) scans the session logs into `playbooks/moments.json`
 and sends the newest open moments to one grouping call. That call also gets the installed playbooks
 this app made (a SKILL.md with the marker, that no run-spec or the glossary rewrites) and the
-applied rules, by id. A group whose `repeat_of` names an applied rule marks its moments
-`again:<id>` and adds the local date of each one after the rule's `applied_at` to that rule's
-`again`, whatever day they fall on. Any other group goes on only when its moments' times fall on 2
-or more dates in this machine's time zone; a draft records how many as `days`.
+applied rules, by id. A group whose `repeat_of` names an applied rule, or whose rule is an applied
+rule's line again (compared as below), marks its moments `again:<id>` and adds the local date of
+each one after the rule's `applied_at` to that rule's `again`, whatever day they fall on. The rule
+keeps the ids it counted in `again_ids` and counts each moment once: moments.json is written after
+each draft and at the end, so a run stopped mid-draft leaves counted moments open for the next run.
+Any other group goes on only when its moments' times fall on 2 or more dates in this machine's time
+zone; a draft records how many as `days`.
 
 A group of kind `rule`, or a `covered_by` group that names a playbook this app made and carries a
 rule, becomes a record in `playbooks/rules.json`: id, rule, example, where (`every task` or a
 playbook's slug), ids, days, status (proposed, applied, dismissed or removed), at, applied_at, again,
-and for a playbook's rule `base`, the sha256 of its SKILL.md when offered. Its moments are marked
-`rule:<id>`. It is not offered when it has no rule, when `where` names no playbook, one that is not
-installed, one a workflow or watcher writes, or one this app did not make, or when the same text
-(ignoring case) is already proposed or applied, or already a line of that playbook. Then the
-moments of a group with no `covered_by` stay open, and a `covered_by` group's are marked
-`covered:<slug>`, as with no rule. A `covered_by` group also adds to the covered draft's `again`
-when that draft was installed with a count (Install sets `again`), for its moments after
-`installed_at`.
+again_ids once counted, and for a playbook's rule `base`, the sha256 of its SKILL.md when offered.
+Its rule and example are one line each with every non-printing character taken out (a zero-width
+space, a direction mark, a tag character), so the text a person approves is the text written. Its
+moments are marked `rule:<id>`. It is not offered when it has no rule, when `where` names no
+playbook, one that is not installed, one a workflow or watcher writes, or one this app did not make,
+or when the same text (ignoring case) is already proposed or applied, or already a line of that
+playbook. Then the moments of a group with no `covered_by` stay open, and a `covered_by` group's are
+marked `covered:<slug>`, as with no rule. A `covered_by` group also adds to the covered draft's
+`again` when that draft was installed with a count (Install sets `again`), for its moments after
+`installed_at`, each once, as a rule's are (`again_ids`).
 
 The clicks are three more actions of `POST /api/playbooks/act`: `apply-rule`, `dismiss-rule` and
 `remove-rule`. Apply for a playbook checks its marker again, then goes through `learn()`, the path a
@@ -441,10 +452,14 @@ and what is between them. What was added before them goes too only while that sh
 matches, and a newline it added to end the person's last line stays when a line follows the
 block. So a file not edited since comes back byte for byte (one this app made and nobody added to
 is deleted), and a moved block or an edit above it changes no byte of the person's. The path is
-resolved first, so a symlink's target is written. Each
-write copies the old file, if any, to `backups/CLAUDE-<YYYYmmdd-HHMMSS-micro>.md` in the data dir, writes a
-temp file in the same folder with the old mode, and `os.replace`s it in. A write that would change
-no byte does nothing.
+resolved first, so a symlink's target is written. A file that cannot be read is refused with one
+sentence: a link loop (realpath stops at a link in it, and reading that fails with ELOOP) with its
+own, anything else as "could not be read (<reason>)". A write that would change no byte does
+nothing. A file this user may not write (`os.access`, on a link's target too) is refused before any
+backup, since `os.replace` would replace it all the same. Then the write copies the old file, if
+any, to `backups/CLAUDE-<YYYYmmdd-HHMMSS-micro>.md` in the data dir, writes a temp file in the same
+folder with the old mode, and `os.replace`s it in. An OSError on the way removes the temp file,
+leaves the old file as it was, and returns "could not be written (<reason>)", with no errno or path.
 
 `GET /api/playbooks` adds `rules` (proposed) and `rules_in_use` (applied). A draft row carries
 `days` when it has them, and an installed row `again`, how many times its mistake was seen since,
@@ -465,9 +480,11 @@ that sentence out. The chat box (`popups/chat.ts`) is one box for the advisor an
 picked from a list at its top. Opened to one still answering a question (after a close, a switch or a
 reload), it shows that question with thinking…, keeps the field off and reads the chat every 2 seconds
 until `asking` is null, then draws the chat from that read; a question that did not go in shows with
-an error. Its Clear deletes the chat of whoever it is open to, on a second click within 3 seconds; it
-is off while the chat is empty or a question is being answered, and a refusal or no server shows as an
-error with the chat kept. For the advisor it runs the same steps whether it opened by itself or
+the error its turn failed with when the read's `failed` names that question (the advisor's does),
+else with "no answer came back: ask again". Its Clear deletes the chat of whoever it is open to, on a
+second click within 3 seconds; it is off while the chat is empty or a question is being answered, and
+a refusal or no server shows as an error with the chat kept. For the advisor it runs the same steps
+whether it opened by itself or
 from a click on its figure in the city: it opens by itself on load while Claude Code is missing or
 signed out, or until it has said All set once (`ai-fact-advisor` in localStorage), and never without
 the server. Main Hall → Playbooks (`popups/playbooks.ts`) opens on the library: its one filter box
@@ -629,6 +646,12 @@ Mac's own shell files and `~/.local/bin` did not change. It needs the network, C
 `make setup`, takes about 10 minutes, and makes a few small Claude calls. It stops before it starts
 on a Mac with Claude Code in `/opt/homebrew/bin` or `/usr/local/bin`: after PATH, `claude_bin()`
 looks there whatever HOME says, so the advisor would install nothing.
+
+Both checks fail on an error the page logs: the Mac check's listeners, with the console rule in
+`web/fresh/errors.ts`, and the Linux check's capture, `tests/linux/page_errors.js`, both tested in
+`web/e2e/page.spec.ts`. Neither counts the browser's own request for `/favicon.ico`, or a city poll
+(`/api/runs`, `/api/progress`) that got no answer: the page catches it and asks again 15 s later. A
+poll answered 400 or more still counts.
 
 Both checks read the token from `~/.config/ai-fact/test-claude-token`, or the file
 `AI_FACT_TEST_TOKEN_FILE` names, with its whitespace trimmed; README.md says how to make it. A

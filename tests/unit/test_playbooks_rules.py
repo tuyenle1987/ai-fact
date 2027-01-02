@@ -11,6 +11,8 @@ import re
 import resource
 import signal
 import stat
+import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +32,13 @@ EXAMPLE = "The agent guessed why a step failed, and the person said: read the lo
 START, END = "<!-- ai-fact lessons: start -->", "<!-- ai-fact lessons: end -->"
 HEADING = "## Lessons from your sessions (ai-fact)"
 DAY1, DAY2 = "2099-01-01T01:00:00Z", "2099-01-02T01:00:00Z"  # 10:00 in Tokyo on Jan 1 and on Jan 2
+DAY4, DAY5 = "2099-01-04T01:00:00Z", "2099-01-05T01:00:00Z"  # and on Jan 4 and Jan 5: after in_use() applied a rule
 REFUSED_BROKEN = (
     "~/.claude/CLAUDE.md has a broken ai-fact lessons block (a marker is missing, doubled or out of order), "
     "so nothing was changed: fix its markers by hand"
 )
+REFUSED_READ_ONLY = "~/.claude/CLAUDE.md is read-only, so nothing was changed: make it writable, then try again"
+REFUSED_LOOP = "~/.claude/CLAUDE.md is a link that loops back to itself, so nothing was changed: point it at a file"
 
 
 def two_days() -> None:
@@ -229,13 +234,14 @@ def test_a_rule_group_with_no_rule_in_it_is_not_offered(
     assert "not offered, it has no rule: read the log" in capsys.readouterr().out.splitlines()
 
 
-@pytest.mark.parametrize("already", ["in use", "waiting", "in the playbook"])
-def test_a_rule_in_use_waiting_or_already_in_its_playbook_is_not_offered_again(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], already: str
+@pytest.mark.parametrize(
+    ("already", "why"),
+    [("waiting", "it is waiting or in use already"), ("in the playbook", "deploy-steps has it already")],
+)
+def test_a_rule_waiting_or_already_in_its_playbook_is_not_offered_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], already: str, why: str
 ) -> None:
     f = ours("deploy-steps", f"## Steps\n1. Ship it.\n\n{pb.LEARNED}\n- {RULE}\n")
-    if already == "in use":
-        in_use("r0")
     if already == "waiting":
         waiting("r0")
     before, text = rules(), f.read_text()
@@ -245,7 +251,51 @@ def test_a_rule_in_use_waiting_or_already_in_its_playbook_is_not_offered_again(
     assert rules() == before
     assert f.read_text() == text
     assert statuses() == ["open", "open"]
-    assert [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("not offered")] != []
+    assert [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("not offered")] == [
+        f"not offered, {why}: {RULE}"
+    ]
+
+
+@pytest.mark.parametrize("where", [EVERY, "deploy-steps", "gone-one"])
+def test_a_rule_written_again_with_the_line_of_a_rule_in_use_counts_as_that_rules_mistake_seen_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    """Its line in other case and spacing, as rules are compared, and wherever the group says it goes."""
+    ours("deploy-steps")
+    in_use("r1")  # applied at 12:00 on Jan 3 in Tokyo
+    pb.dump("moments.json", [stuck("m1", DAY2), stuck("m2", DAY4), stuck("m3", DAY5)])  # the first from before it
+    answers(monkeypatch, rule_group(where, f"  {RULE.upper()}\n", ids=["m1", "m2", "m3"]))
+    pb.discover()
+    [r] = rules()
+    assert r["again"] == ["2099-01-04", "2099-01-05"]
+    assert statuses() == ["again:r1"] * 3, "none is left open or offered"
+    out = capsys.readouterr().out
+    assert f"seen again 2x since it was applied: {RULE}" in out.splitlines()
+    assert "not offered" not in out
+    assert pb.summary()["rules_in_use"][0]["again"] == ["2099-01-04", "2099-01-05"]
+    assert pb.summary()["rules"] == []
+
+
+INVISIBLE = "\u200b\u200d\u200e\u202e\u2066\u00ad\ufeff\U000e0041\U000e007f"  # zero-width, direction marks, tags
+
+
+@pytest.mark.parametrize("where", [EVERY, "deploy-steps"])
+def test_a_rules_line_and_example_are_offered_with_no_invisible_character_so_what_is_approved_is_written(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    f = ours("deploy-steps")
+    two_days()
+    hidden = f"Read{INVISIBLE[:4]} the run log{INVISIBLE[4:]} before the code.{INVISIBLE}"
+    answers(monkeypatch, rule_group(where, hidden, example=f"{INVISIBLE}{EXAMPLE}"))
+    pb.discover()
+    [r] = rules()
+    assert (r["rule"], r["example"]) == (RULE, EXAMPLE)
+    assert [c for c in INVISIBLE if unicodedata.category(c) != "Cf"] == [], "each is a format character (Cf)"
+    assert pb.act("apply-rule", r["id"]) == {"ok": True}
+    if where == EVERY:
+        assert claude_md().read_bytes() == block(RULE) + b"\n"
+    else:
+        assert pb.learned_rules(f.read_text()) == [f"- {RULE}"]
 
 
 def test_a_covered_group_may_carry_a_rule_for_a_playbook_this_app_made(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -460,7 +510,7 @@ def test_a_reader_that_opened_claude_md_before_a_write_reads_the_old_file_whole(
     assert claude_md().read_bytes() == b"mine\n\n" + block(RULE) + b"\n"
 
 
-def test_a_write_that_fails_part_way_leaves_the_old_claude_md_whole() -> None:
+def test_a_write_that_fails_part_way_leaves_the_old_claude_md_whole_and_says_so_plainly(sandbox: Sandbox) -> None:
     """A disk that fills up mid-write: a write by this process that grows a file past 64 bytes fails."""
     mine(b"mine\n")
     waiting("r1")
@@ -468,14 +518,81 @@ def test_a_write_that_fails_part_way_leaves_the_old_claude_md_whole() -> None:
     sig = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)  # the write's error, not the signal that ends the process
     resource.setrlimit(resource.RLIMIT_FSIZE, (64, limit[1]))
     try:
-        with pytest.raises(OSError, match="File too large") as e:
-            pb.act("apply-rule", "r1")
+        said = pb.act("apply-rule", "r1")
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limit)
         signal.signal(signal.SIGXFSZ, sig)
-    assert e.value.errno == errno.EFBIG
+    assert os.strerror(errno.EFBIG) == "File too large"
+    assert said == {
+        "ok": False,
+        "error": "~/.claude/CLAUDE.md could not be written (file too large), so nothing was changed",
+    }
     assert claude_md().read_bytes() == b"mine\n"
+    assert sorted(p.name for p in claude_md().parent.iterdir()) == ["CLAUDE.md"], "its temp file is removed"
+    assert backups(sandbox) == [b"mine\n"], "made before the write began"
     assert rules()[0]["status"] == "proposed"
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["the file", "a link's target"])
+def test_a_read_only_claude_md_is_refused_with_nothing_written_and_no_backup(
+    sandbox: Sandbox, tmp_path: Path, linked: bool
+) -> None:
+    f = tmp_path / "dotfiles" / "CLAUDE.md" if linked else claude_md()
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"mine\n")
+    if linked:
+        claude_md().parent.mkdir(parents=True)
+        claude_md().symlink_to(f)
+    f.chmod(0o444)
+    waiting("r1")
+    assert pb.act("apply-rule", "r1") == {"ok": False, "error": REFUSED_READ_ONLY}
+    assert f.read_bytes() == b"mine\n"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o444
+    assert claude_md().is_symlink() is linked
+    assert sorted(p.name for p in f.parent.iterdir()) == ["CLAUDE.md"]
+    assert backups(sandbox) == []
+    assert rules()[0]["status"] == "proposed"
+
+
+def test_a_remove_from_a_claude_md_made_read_only_is_refused_and_the_rule_stays_in_use(sandbox: Sandbox) -> None:
+    mine(b"mine\n")
+    waiting("r1")
+    assert pb.act("apply-rule", "r1") == {"ok": True}
+    text = claude_md().read_bytes()
+    claude_md().chmod(0o444)
+    assert pb.act("remove-rule", "r1") == {"ok": False, "error": REFUSED_READ_ONLY}
+    assert claude_md().read_bytes() == text
+    assert sorted(p.name for p in claude_md().parent.iterdir()) == ["CLAUDE.md"]
+    assert backups(sandbox) == [b"mine\n"], "the Apply's, and none for the refused Remove"
+    assert rules()[0]["status"] == "applied"
+
+
+@pytest.mark.parametrize("loop", ["to itself", "through a second link"])
+def test_a_claude_md_link_that_loops_is_refused_and_stays_the_link_it_was(
+    sandbox: Sandbox, tmp_path: Path, loop: str
+) -> None:
+    claude_md().parent.mkdir(parents=True)
+    second = tmp_path / "second.md"
+    claude_md().symlink_to(claude_md() if loop == "to itself" else second)
+    second.symlink_to(claude_md())
+    links = {p: os.readlink(p) for p in (claude_md(), second)}
+    waiting("r1")
+    assert pb.act("apply-rule", "r1") == {"ok": False, "error": REFUSED_LOOP}
+    assert {p: os.readlink(p) for p in (claude_md(), second) if p.is_symlink()} == links, "each is the link it was"
+    assert sorted(p.name for p in claude_md().parent.iterdir()) == ["CLAUDE.md"]
+    assert backups(sandbox) == []
+    assert rules()[0]["status"] == "proposed"
+
+
+def test_a_claude_md_that_cannot_be_read_is_refused_in_one_plain_sentence(sandbox: Sandbox) -> None:
+    claude_md().mkdir(parents=True)  # a folder where the file should be
+    waiting("r1")
+    assert pb.act("apply-rule", "r1") == {
+        "ok": False,
+        "error": "~/.claude/CLAUDE.md could not be read (is a directory), so nothing was changed",
+    }
+    assert claude_md().is_dir()
+    assert backups(sandbox) == []
 
 
 @pytest.mark.parametrize(
@@ -679,6 +796,51 @@ def test_a_playbook_installed_before_counting_began_gets_no_count(monkeypatch: p
     assert "again" not in pb.load("drafts.json", {})["use-the-dag"]
     assert statuses() == ["covered:use-the-dag"] * 2
     assert "again" not in pb.summary()["installed"][0]
+
+
+def stopped_mid_draft(fake: JobClaude) -> Callable[..., Any]:
+    """Ctrl-C on serve while a run writes a draft: a KeyboardInterrupt, which `except Exception` lets through."""
+
+    def call(prompt: str, *args: Any, **kw: Any) -> Any:
+        if prompt.startswith("An AI agent kept getting stuck on this:"):
+            raise KeyboardInterrupt
+        return fake(prompt, *args, **kw)
+
+    return call
+
+
+@pytest.mark.parametrize("fix", ["a rule in use, by its id", "a rule in use, by its line", "a playbook from discovery"])
+def test_a_run_stopped_mid_draft_and_run_again_counts_each_repeat_once(
+    monkeypatch: pytest.MonkeyPatch, fix: str
+) -> None:
+    """The stopped run saved its count but not its moments' statuses, so the next run counts the same moments again."""
+    in_use("r1")  # applied at 12:00 on Jan 3 in Tokyo
+    d = {"name": "use-the-dag", "stuck": "runs cron", "ids": [], "sessions": 2, "days": 2, "tests": [], "again": []}
+    d |= {"patched": False, "created": "2099-01-01", "status": "installed", "installed_at": "2099-01-03T03:00:00Z"}
+    pb.dump("drafts.json", {"use-the-dag": d})
+    pb.dump("moments.json", [stuck("m1", DAY4), stuck("m2", DAY5), stuck("m3", DAY1), stuck("m4", DAY2)])
+    again = {
+        "a rule in use, by its id": rule_group(ids=["m1", "m2"], repeat_of="r1"),
+        "a rule in use, by its line": rule_group(ids=["m1", "m2"]),
+        "a playbook from discovery": {"name": "cron", "kind": "playbook", "stuck": "runs cron", "ids": ["m1", "m2"]}
+        | {"covered_by": "use-the-dag"},
+    }[fix]
+    new = {"name": "tag first", "kind": "playbook", "stuck": "ships untagged", "ids": ["m3", "m4"]}
+
+    def counted() -> list[str]:
+        days: list[str] = (pb.load("drafts.json", {})["use-the-dag"] if "playbook" in fix else rules()[0])["again"]
+        return days
+
+    monkeypatch.setattr(pb, "claude", stopped_mid_draft(JobClaude(lambda ms: [dict(again), dict(new)])))
+    with pytest.raises(KeyboardInterrupt):
+        pb.discover()
+    assert counted() == ["2099-01-04", "2099-01-05"]
+    assert statuses() == ["open"] * 4, "as the stopped run left them"
+    answers(monkeypatch, again)
+    pb.discover()
+    assert counted() == ["2099-01-04", "2099-01-05"], "the same two moments, counted once"
+    done = "covered:use-the-dag" if "playbook" in fix else "again:r1"
+    assert statuses() == ["open", "open", done, done], "m3 and m4 (Jan 1 and 2) wait for their draft"
 
 
 @pytest.mark.parametrize("repeat_of", ["nope", "r-waiting", "r-removed"])

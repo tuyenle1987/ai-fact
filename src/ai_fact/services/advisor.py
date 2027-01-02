@@ -31,6 +31,7 @@ INSTALLING = threading.Lock()  # held while the installer runs: one install at a
 SIGNING_IN = threading.Lock()  # held while `claude auth login` runs: one sign-in at a time
 TALKING = threading.Lock()  # one turn at a time: two resuming one session at once would fork its history
 ASKING: dict[str, str] = {}  # while a turn runs, its question, under "q"
+FAILED: dict[str, str] = {}  # the last turn, when it failed: its question ("q") and the error it answered ("error")
 GUARD = threading.Lock()  # held to read or change ASKING and to add to the chat, so no read sees a question in both
 Q_MAX = 4000  # characters in a question
 HISTORY = 50  # messages GET /api/advisor and GET /api/advisor/chat return
@@ -67,10 +68,11 @@ def status() -> dict[str, Any]:
 
 
 def so_far() -> dict[str, Any]:
-    """The chat's history and the question a turn is answering now (asking; None when none), read under GUARD. Runs
-    no claude, so the page may poll it while a turn runs."""
+    """The chat's history, the question a turn is answering now (asking; None when none) and the last turn's question
+    and error when it failed (failed; None when not), read under GUARD. Runs no claude, so the page may poll it while
+    a turn runs."""
     with GUARD:
-        return {"history": history(), "asking": ASKING.get("q")}
+        return {"history": history(), "asking": ASKING.get("q"), "failed": dict(FAILED) or None}
 
 
 def _version() -> str | None:
@@ -190,24 +192,31 @@ def chat(q: Any) -> dict[str, Any]:
         return {"error": NOT_INSTALLED}
     if not TALKING.acquire(blocking=False):
         raise Busy("the advisor is still answering the last question")
+    said: dict[str, Any] = {}
     try:
         with GUARD:
             ASKING["q"] = text
-        return _turn(text)
+            FAILED.clear()
+        said = _turn(text)
     finally:
-        with GUARD:
+        with GUARD:  # a box opened while the turn ran reads its error as asking ends, as the request gets it
             ASKING.clear()
+            if "error" in said:
+                FAILED.update(q=text, error=said["error"])
         TALKING.release()
+    return said
 
 
 def clear() -> dict[str, bool]:
-    """Deletes the chat and the session id, so the next question begins a new session. Busy while a turn runs, whose
-    answer and session would be saved after them."""
+    """Deletes the chat, the session id and the advisor's memory, so the next question begins a new session and no
+    prompt recalls what was cleared. Busy while a turn runs, whose answer and session would be saved after them."""
     with GUARD:  # as a turn sets its question: it is either running (Busy) or starts after, with no session
         if ASKING:
             raise Busy("the advisor is still answering the last question")
+        memory.forget(SCOPE)  # first: if index.db will not delete it, the Clear fails with nothing deleted
         paths.advisor_log().unlink(missing_ok=True)
         paths.advisor_session_file().unlink(missing_ok=True)
+        FAILED.clear()
     return {"ok": True}
 
 
@@ -237,11 +246,11 @@ def _turn(q: str) -> dict[str, Any]:
         return {"error": "the advisor could not answer" + (f": {answer[:300]}" if answer else "")}
     if create:
         _save_session(sid)
-    with GUARD:  # in one hold: no read sees the question both asked and in the chat
+    with GUARD:  # in one hold: no read sees the question both asked and in the chat, or the answer before its memory
+        with contextlib.suppress(Exception):  # wrapped, as the recall is: see _recalled
+            memory.remember(SCOPE, f"Q: {q} — A: {answer[:300]}", {}, kind="qa")
         ASKING.clear()
         chats.append(paths.advisor_log(), [("you", q), ("advisor", answer)])
-    with contextlib.suppress(Exception):  # wrapped, as the recall is: see _recalled
-        memory.remember(SCOPE, f"Q: {q} — A: {answer[:300]}", {}, kind="qa")
     return {"answer": answer}
 
 

@@ -52,6 +52,26 @@ async function ask(reply: object): Promise<HTMLElement> {
   return msgs.lastElementChild as HTMLElement;
 }
 
+describe("the building's markup", () => {
+  it("has a space between each two attributes, as HTML asks: a parser need not read the second one", () => {
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
+    const set: string[] = [];
+    const spy = vi.spyOn(Element.prototype, "innerHTML", "set").mockImplementation(function (this: Element, html: string) {
+      set.push(html);
+      real.set!.call(this, html);
+    });
+    try {
+      vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}"))));
+      paintFactory();
+    } finally {
+      spy.mockRestore();
+    }
+    const markup = set.join("\n");
+    expect(markup).toContain('id="fac-controls"');
+    expect(markup.match(/="[^"]*"[^\s/>]/g)).toBeNull(); // a quoted value, then at once more than a space, / or >
+  });
+});
+
 describe("the tasks in a building", () => {
   it("a moved task shows where it went", () => {
     state.tasks = [

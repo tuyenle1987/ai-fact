@@ -14,6 +14,7 @@ A person installs drafts and applies proposals and rules from the UI. State: ~/.
 import contextlib
 import datetime
 import difflib
+import errno
 import fcntl
 import glob
 import hashlib
@@ -572,17 +573,26 @@ def draft(g: dict[str, Any], ms: list[dict[str, Any]], slug: str) -> tuple[str, 
 
 def seen_again(rec: dict[str, Any], ms: list[dict[str, Any]], since: str) -> int:
     """Add to rec's again the local day of each moment after rec[since], when its rule was applied or its playbook
-    installed. Returns how many it added."""
-    days = [local_day(m["at"]) for m in ms if later(m["at"], rec[since])]
-    rec["again"] = sorted([*(rec.get("again") or []), *days])
-    return len(days)
+    installed, once per moment: rec keeps the ids it counted (again_ids), as a run stopped before it saved its
+    moments' statuses leaves them open for the next run to count. Returns how many it added."""
+    counted = rec.get("again_ids") or []
+    new = [m for m in ms if later(m["at"], rec[since]) and m["id"] not in counted]
+    rec["again"] = sorted([*(rec.get("again") or []), *(local_day(m["at"]) for m in new)])
+    rec["again_ids"] = [*counted, *(m["id"] for m in new)]
+    return len(new)
+
+
+def one_line(s: Any) -> str:
+    """s on one line with no invisible character (zero-width, direction mark, tag): what a person approves is what
+    is written."""
+    return " ".join("".join(ch for ch in str(s or "") if ch.isprintable() or ch.isspace()).split())
 
 
 def offer(g: dict[str, Any], ms: list[dict[str, Any]], where: str, days: int, ours: Mapping[str, str]) -> bool:
     """Offer a group's one-line rule for every task, or for one playbook this app made (ours). False when it is not
     offered: the log says why, and the moments are left as they are (a rule group's stay open; discover then marks a
     covered group's covered, as with no rule)."""
-    text = " ".join((g.get("rule") or "").split())
+    text = one_line(g.get("rule"))
     slug = EVERY if where.strip().lower() == EVERY else slugify(where, "")
     f = paths.skills_dir() / slug / "SKILL.md"
     why = ""
@@ -602,7 +612,7 @@ def offer(g: dict[str, Any], ms: list[dict[str, Any]], where: str, days: int, ou
     r: dict[str, Any] = {
         "id": uuid.uuid4().hex[:10],
         "rule": text,
-        "example": " ".join((g.get("example") or "").split()),
+        "example": one_line(g.get("example")),
         "where": slug,
         "ids": [m["id"] for m in ms],
         "days": days,
@@ -701,7 +711,10 @@ def discover() -> None:
         byid = {m["id"]: m for m in pool}
         for g in sorted(groups, key=lambda g: -len(g["ids"])):
             ms = [byid[i] for i in dict.fromkeys(g["ids"]) if i in byid]
-            r = applied.get(g.get("repeat_of") or "")
+            # an applied rule's line written again names that rule, as repeat_of does
+            said = one_line(g.get("rule")).casefold()
+            same = [x for x in applied.values() if said and x["rule"].casefold() == said]
+            r = applied.get(g.get("repeat_of") or "") or (same[0] if same else None)
             if r:  # the mistake an applied rule was for, again: it counts for that rule and forms no group
                 n = change(
                     "rules.json",
@@ -914,7 +927,15 @@ BROKEN = (
     "~/.claude/CLAUDE.md has a broken ai-fact lessons block (a marker is missing, doubled or out of order), so nothing "
     "was changed: fix its markers by hand"
 )
+READ_ONLY = "~/.claude/CLAUDE.md is read-only, so nothing was changed: make it writable, then try again"
+LOOP = "~/.claude/CLAUDE.md is a link that loops back to itself, so nothing was changed: point it at a file"
 MARKERS = re.compile(rb"^(" + re.escape(START.encode()) + rb"|" + re.escape(END.encode()) + rb")\r?$", re.M)
+
+
+def unchanged(could_not: str, e: OSError) -> str:
+    """The sentence for a read or write of CLAUDE.md that failed: its reason, with no errno or temp file's path."""
+    why = (e.strerror or "unknown error").lower()
+    return f"~/.claude/CLAUDE.md could not be {could_not} ({why}), so nothing was changed"
 
 
 def write_lessons(rules: list[dict[str, Any]]) -> str | None:
@@ -922,7 +943,12 @@ def write_lessons(rules: list[dict[str, Any]]) -> str | None:
     and the blank line added before it too while every byte above the block is as this app left it: a moved block
     or an edit above it keeps each byte outside the markers. Returns an error, or None."""
     f = Path(os.path.realpath(paths.claude_md()))  # a symlink's target is written, and the link stays
-    old = f.read_bytes() if f.exists() else None
+    try:
+        old: bytes | None = f.read_bytes()
+    except FileNotFoundError:
+        old = None
+    except OSError as e:  # in a link loop realpath stops at a link, and reading it fails with ELOOP
+        return LOOP if e.errno == errno.ELOOP else unchanged("read", e)
     text, st = old or b"", load("claude-md.json", {})
     marks = list(MARKERS.finditer(text))
     if [m.group(1) for m in marks] not in ([], [START.encode(), END.encode()]):
@@ -944,20 +970,26 @@ def write_lessons(rules: list[dict[str, Any]]) -> str | None:
         keep = {"lead": lead.decode(), "above": hashlib.sha256(text + lead).hexdigest(), "created": old is None}
     if new == text:
         return None
-    if old is not None:
-        paths.backups_dir().mkdir(parents=True, exist_ok=True)
-        shutil.copy2(f, paths.backups_dir() / datetime.datetime.now().strftime("CLAUDE-%Y%m%d-%H%M%S-%f.md"))
-    if not new and st.get("created"):  # this app made the file, and nothing else was put in it
-        f.unlink()
-    else:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_name(f".{f.name}.{uuid.uuid4().hex}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if old is not None else 0o666)
-        with os.fdopen(fd, "wb") as out:  # private until it holds the text, then the old file's mode
-            out.write(new)
-            if old is not None:
-                os.fchmod(fd, stat.S_IMODE(f.stat().st_mode))
-        os.replace(tmp, f)
+    if old is not None and not os.access(f, os.W_OK):  # os.replace would put a new file over it all the same
+        return READ_ONLY
+    tmp = f.with_name(f".{f.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        if old is not None:
+            paths.backups_dir().mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, paths.backups_dir() / datetime.datetime.now().strftime("CLAUDE-%Y%m%d-%H%M%S-%f.md"))
+        if not new and st.get("created"):  # this app made the file, and nothing else was put in it
+            f.unlink()
+        else:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if old is not None else 0o666)
+            with os.fdopen(fd, "wb") as out:  # private until it holds the text, then the old file's mode
+                out.write(new)
+                if old is not None:
+                    os.fchmod(fd, stat.S_IMODE(f.stat().st_mode))
+            os.replace(tmp, f)  # the old file, until the new one takes its place whole
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        return unchanged("written", e)
     dump("claude-md.json", keep)
     return None
 

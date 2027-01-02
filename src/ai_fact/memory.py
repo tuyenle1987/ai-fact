@@ -134,6 +134,14 @@ def remember(agent: str, text: str, meta: dict[str, Any] | None = None, kind: st
     return {"agent": agent, "kind": kind, "semantic": bool(vec)}
 
 
+def forget(agent: str) -> None:
+    """Delete every memory of `agent`, of every kind."""
+    c = _conn()
+    c.execute("DELETE FROM memory WHERE agent=?", (agent,))
+    c.commit()
+    c.close()
+
+
 def recent_context(agent: str, query: str = "", days: int = 7, recent_k: int = 8, rel_k: int = 4) -> str:
     """A warm-start block for an agent: its last `days` of memory, plus items
     semantically relevant to `query` (the step it's about to do). Preloaded into

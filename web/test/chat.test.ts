@@ -364,6 +364,43 @@ describe("the advisor's chat", () => {
     expect(calls.filter((c) => c.startsWith("GET"))).toEqual(["GET /api/advisor", "GET /api/advisor", "GET /api/advisor/chat", "GET /api/advisor/chat"]);
   });
 
+  it("opened again while a turn runs that fails, it shows the error that turn's Send shows, not that no answer came", async () => {
+    const TOO_OLD = "Claude Code 2.1.247 is too old for the advisor: update it with claude update, then ask again";
+    let answer: (v: unknown) => void = () => {};
+    serve([READY, { ...READY, asking: "what next?" }], {
+      "/api/advisor/chat": [new Promise((ok) => (answer = ok))],
+      "GET /api/advisor/chat": [{ history: [], asking: null, failed: { q: "what next?", error: TOO_OLD } }],
+    });
+    openAdvisor();
+    await settle();
+    (document.getElementById("chat-q") as HTMLTextAreaElement).value = "what next?";
+    click("chat-send");
+    closeChat();
+    openAdvisor();
+    await settle();
+    expect(messages()).toEqual([["you", "what next?"]]);
+    answer({ error: TOO_OLD }); // to the earlier open, which is no longer live
+    await poll();
+    expect(messages()).toEqual([
+      ["you", "what next?"],
+      ["error", TOO_OLD],
+    ]);
+    expect([thinking(), ...fieldAndSendOff()]).toEqual([false, false, false]);
+  });
+
+  it("opened again while a turn runs, a failure the server kept for another question is not shown for this one", async () => {
+    serve([{ ...READY, asking: "what next?" }], {
+      "GET /api/advisor/chat": [{ history: [], asking: null, failed: { q: "an older one", error: "the advisor could not answer" } }],
+    });
+    openAdvisor();
+    await settle();
+    await poll();
+    expect(messages()).toEqual([
+      ["you", "what next?"],
+      ["error", "no answer came back: ask again"],
+    ]);
+  });
+
   it("Clear, clicked twice, empties the chat and brings Start the setup guide back", async () => {
     const history = [
       { who: "you", text: GUIDE_Q, at: "2026-12-31T10:00:00+00:00" },
