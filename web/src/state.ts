@@ -33,6 +33,8 @@ export function defaultConnectors(): Connector[] {
 
 export function norm(s: State): State {
   s.agents = s.agents || [];
+  // a blank name gets the form's default. String(): a name edited by hand may be any JSON, and a throw drops the state
+  for (const a of s.agents) if (!String(a.name ?? "").trim()) a.name = "agent";
   s.workflows = s.workflows || [];
   s.tasks = s.tasks || [];
   s.playbooks = s.playbooks || [];

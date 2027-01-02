@@ -66,6 +66,22 @@ describe("saved state", () => {
     expect(norm({ playbooks: [], scripts: "/my/own" } as never).scripts).toBe("/my/own");
   });
 
+  it("norm gives an agent saved with a blank name, or none, the form's default 'agent'; the others keep theirs", async () => {
+    const { norm } = await freshState();
+    const names = ["", "  \t ", undefined, "  dev  ", "qa", 7]; // 7: edited by hand, not blank
+    const s = norm({ playbooks: [], agents: names.map((name, i) => ({ id: `a${i}`, name })) } as never);
+    expect(s.agents.map((a) => a.name)).toEqual(["agent", "agent", "agent", "  dev  ", "qa", 7]);
+  });
+
+  it("a blank-named agent this browser saved loads as 'agent', which its chat asks by, not 'no agent'", async () => {
+    const agents = [{ id: "a1", name: "" }, { id: "a2", name: "dev" }];
+    localStorage.setItem("ai-fact", JSON.stringify({ playbooks: [], agents }));
+    const { state } = await freshState();
+    const { agentName } = await import("../src/workflow"); // bound to this fresh state
+    expect(["a1", "a2"].map(agentName)).toEqual(["agent", "dev"]);
+    expect(state.agents.map((a) => a.name)).toEqual(["agent", "dev"]);
+  });
+
   it("save writes the new key, and posts to the server once typing stops", async () => {
     vi.useFakeTimers();
     const { app, save, state } = await freshState();

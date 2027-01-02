@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DOCK_KEY, OLD_DOCK_KEY, dockResume } from "../src/logs";
+import { openForm } from "../src/popups/agents";
 import { openExport } from "../src/popups/export";
 import { openTasks } from "../src/popups/tasks";
 import { openWorkflows } from "../src/popups/workflows";
@@ -88,6 +89,25 @@ describe("Export & run settings", () => {
     expect(JSON.parse(localStorage.getItem("ai-fact") as string)).toMatchObject({ timeZone: "UTC" });
     expect((document.getElementById("exp-tz") as HTMLInputElement).value).toBe("UTC");
     expect(document.querySelector(".exp pre")?.textContent).toContain("Times in UTC.");
+  });
+});
+
+describe("an agent's name in its form", () => {
+  const saveAs = (typed: string) => {
+    (document.getElementById("cf-name") as HTMLInputElement).value = typed;
+    (document.getElementById("cf-create") as HTMLElement).click();
+  };
+
+  it.each([
+    ["   ", "agent"],
+    ["", "agent"],
+    ["  dev  ", "dev"],
+  ])("%j, for a new agent or an edited one, saves as %j", (typed, saved) => {
+    openForm("agent");
+    saveAs(typed);
+    openForm("agent", state.agents[0]);
+    saveAs(typed);
+    expect(state.agents.map((a) => a.name)).toEqual([saved, saved]);
   });
 });
 

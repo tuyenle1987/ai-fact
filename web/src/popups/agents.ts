@@ -104,7 +104,7 @@ human: approve and merge"></textarea>
   byId("cf-create").onclick = () => {
     if (kind === "agent") {
       const data = {
-        name: (field("cf-name").value || "agent").trim(),
+        name: field("cf-name").value.trim() || "agent",
         persona: field("cf-persona").value,
         model: field("cf-model").value,
         effort: field("cf-effort").value,
