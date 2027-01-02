@@ -14,7 +14,9 @@ FAKE_DECISION      what the decider at a task's end answers: the JSON it gives a
 FAKE_DECIDER_SLEEP seconds the decider takes before it answers (default 0)
 FAKE_DECIDER_BARRIER a folder: each decider call adds a file to it and answers once two have (at most 5s),
                    so two tasks decide at the same moment
-FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH
+FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH, and appended: what its
+                   --append-system-prompt-file held as the call began (None without one). A call whose file is
+                   missing logs None, then exits 1 before it does anything else, as claude does
 FAKE_CLAUDE_STATE  folder for what lasts between calls (default: .fake-claude in the cwd), such as
                    sessions/<id>.jsonl: one line per turn a call saved to that session
 FAKE_CLAUDE_VERSION   what `claude --version` prints (default "2.1.0 (Claude Code)")
@@ -154,11 +156,16 @@ def main() -> int:
     out_format = flag(argv, "--output-format")
     on_stdin = schema is not None or "--include-partial-messages" in argv or out_format == "json"
     prompt = sys.stdin.read() if on_stdin and mode == "" else None
+    context = flag(argv, "--append-system-prompt-file")
+    appended = Path(context).read_text() if context and os.path.exists(context) else None  # read as the call starts
     log = os.environ.get("FAKE_CLAUDE_LOG")
     if log:
         with open(log, "a") as f:
             rec = {"argv": argv, "stdin": prompt, "cwd": os.getcwd(), "path": os.environ.get("PATH", "")}
-            f.write(json.dumps(rec) + "\n")
+            f.write(json.dumps({**rec, "appended": appended}) + "\n")
+    if context and appended is None:  # as Claude Code 2.1.358 does, on --session-id and --resume alike
+        print(f"Error: Append system prompt file not found: {context}", file=sys.stderr)
+        return 1
 
     if mode == "echo":
         for a in argv:

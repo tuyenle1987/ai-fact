@@ -696,22 +696,29 @@ def docs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     return copies
 
 
+def read_at_launch(sandbox: Sandbox) -> list[str | None]:
+    """The context file's text as each chat call's claude read it when it started: the fake reads it then."""
+    return [c["appended"] for c in sandbox.claude_calls() if "--append-system-prompt-file" in c["argv"]]
+
+
 def test_the_advisor_reads_its_guide_then_the_readme_then_the_architecture_notes(
     api: TestClient, sandbox: Sandbox
 ) -> None:
     assert "answer" in api.post("/api/advisor/chat", json={"q": "how does a task run?"}).json()
     [argv] = chat_calls(sandbox)
-    f = Path(argv[argv.index("--append-system-prompt-file") + 1])
+    [text] = read_at_launch(sandbox)
     guide, readme, notes = (ROOT / d for d in ("src/ai_fact/advisor.md", "README.md", "docs/ARCHITECTURE.md"))
-    assert (f, f.read_text()) == (
-        paths.advisor_context(),
+    assert (argv[argv.index("--append-system-prompt-file") + 1], text) == (
+        str(paths.advisor_context()),
         f"{HEADINGS[0]}\n\n{guide.read_text().strip()}\n\n"
         f"{HEADINGS[1]}\n\n{readme.read_text().strip()}\n\n"
         f"{HEADINGS[2]}\n\n{notes.read_text().strip()}\n",
     )
 
 
-def test_the_context_file_is_rewritten_only_when_its_text_changed(api: TestClient, docs: list[Path]) -> None:
+def test_the_context_file_is_rewritten_only_when_its_text_changed(
+    api: TestClient, sandbox: Sandbox, docs: list[Path]
+) -> None:
     def ask() -> tuple[int, int]:
         assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
         st = paths.advisor_context().stat()
@@ -721,19 +728,21 @@ def test_the_context_file_is_rewritten_only_when_its_text_changed(api: TestClien
     assert ask() == first, "nothing changed: the file was left as it was"
     docs[2].write_text("# Architecture\n\nA part added since.\n")
     assert ask() != first
-    assert paths.advisor_context().read_text().endswith(f"{HEADINGS[2]}\n\n# Architecture\n\nA part added since.\n")
+    one, two, three = read_at_launch(sandbox)
+    assert one == two != three
+    assert three.endswith(f"{HEADINGS[2]}\n\n# Architecture\n\nA part added since.\n"), "the next turn read the change"
     assert [p.name for p in paths.runs_dir().iterdir() if p.name.startswith(".")] == [], "no temporary file is left"
 
 
 @pytest.mark.parametrize("gone", [0, 1, 2], ids=["guide", "readme", "architecture"])
 def test_a_doc_this_install_lacks_is_left_out_and_the_advisor_still_answers(
-    api: TestClient, docs: list[Path], gone: int
+    api: TestClient, sandbox: Sandbox, docs: list[Path], gone: int
 ) -> None:
     texts = [d.read_text().strip() for d in docs]
     docs[gone].unlink()
     assert "answer" in api.post("/api/advisor/chat", json={"q": "hi"}).json()
     kept = [f"{h}\n\n{t}\n" for i, (h, t) in enumerate(zip(HEADINGS, texts, strict=True)) if i != gone]
-    assert paths.advisor_context().read_text() == "\n".join(kept)
+    assert read_at_launch(sandbox) == ["\n".join(kept)]
 
 
 # ---------- the sandbox ----------
