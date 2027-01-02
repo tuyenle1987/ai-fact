@@ -97,7 +97,7 @@ export function openTasks(wfPick?: string): void {
     });
 }
 
-function openTask(t: Task): void {
+export function openTask(t: Task): void {
   const fcard = card();
   fcard.style.width = WIDE;
   fcard.dataset.task = t.id;

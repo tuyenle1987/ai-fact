@@ -251,6 +251,13 @@ newest 5000), so a `moved` line that 200 other runs followed still reaches its t
 needs-you follows only the lines after its stop, so one continued from a terminal moves on or ends
 on the page too.
 
+The city and a building put a "?" over whoever a needs-you task waits for (`web/src/waiting.ts`):
+the figure at the step its last progress line stopped at, or in the city, over the building for a
+person's step or a stop with no step on record. A click on the "?" or that figure opens the task.
+Each screen syncs the statuses when it opens and every 15 seconds, and redraws from
+`GET /api/progress` each time: a task continued from a terminal can stop at a later step with no
+status change. It also compares the page's own statuses every second, which ▶ Continue changes.
+
 Every claude call is built in `claude.py` and runs with the data dir as its working directory,
 and with the data dir's `bin/` first on PATH: it holds one `ai-fact` that runs this install, so
 the commands in a prompt reach it, and nothing else (no venv `python3`) is put ahead of the

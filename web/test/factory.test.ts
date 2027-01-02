@@ -8,7 +8,7 @@ const scene = vi.hoisted(() => ({ pick: undefined as ((who: string) => void) | u
 vi.mock("../src/factory", () => ({
   factory3d: (_mount: HTMLElement, _w: unknown, onPick: (who: string) => void) => {
     scene.pick = onPick;
-    return { setStep() {}, setSteps() {}, meet() {}, stepCount: 1, resetView() {}, dispose() {} };
+    return { setStep() {}, setSteps() {}, meet() {}, asking() {}, stepCount: 1, resetView() {}, dispose() {} };
   },
 }));
 

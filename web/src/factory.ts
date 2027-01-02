@@ -1,13 +1,20 @@
 /* ---------- 3D factory: one workflow's line, a station per step ---------- */
 import * as THREE from "three";
-import { person, walk } from "./people";
+import { askMark, bob, dropMark, person, walk } from "./people";
 import type { Workflow } from "./types";
 import { agentOf, wfAgentIds, wfSteps, whoName } from "./workflow";
+
+/** A step a task waits at for the person, by its index in the line, and what a click on its "?" does. */
+export interface StepAsk {
+  step: number;
+  open: () => void;
+}
 
 export interface FactoryApi {
   setStep: (i: number) => void;
   setSteps: (a: number[]) => void;
   meet: (on: boolean, who?: string, said?: string) => void;
+  asking: (at: StepAsk[]) => void;
   stepCount: number;
   resetView: () => void;
   dispose: () => void; // the screen wraps it to stop its own timers too
@@ -195,6 +202,30 @@ export function factory3d(mount: HTMLElement, w: Workflow, onPick: (who: string)
     setSteps([i]);
   }
 
+  const marks: THREE.Sprite[] = [];
+  /** A "?" over the figure at each step in at, or over the step when nobody stands there. A click on the figure or
+   * the "?" calls that step's open. One "?" a step: the first task waiting there. */
+  function asking(at: StepAsk[]): void {
+    marks.splice(0).forEach((m) => dropMark(m, clickable));
+    clickable.forEach((o) => delete o.userData.open);
+    at.forEach(({ step, open }) => {
+      if (step < 0 || step >= steps.length || marks.some((m) => m.userData.step === step)) return;
+      const ag = staff[step],
+        m = askMark(ag ? 3.6 : 3.3, 0.8);
+      m.userData.step = step;
+      m.userData.open = open;
+      if (ag) {
+        ag.add(m);
+        (ag.userData.torso as THREE.Object3D).userData.open = open;
+      } else {
+        m.position.x = stationX[step];
+        scene.add(m);
+      }
+      clickable.push(m);
+      marks.push(m);
+    });
+  }
+
   let theta = -0.7,
     phi = 0.95,
     rad = Math.max(13, span * 0.85 + 9);
@@ -236,7 +267,8 @@ export function factory3d(mount: HTMLElement, w: Workflow, onPick: (who: string)
       const ray = new THREE.Raycaster();
       ray.setFromCamera(mouse, camera);
       const hit = ray.intersectObjects(clickable)[0];
-      if (hit && hit.object.userData.who) onPick(hit.object.userData.who as string);
+      if (hit?.object.userData.open) (hit.object.userData.open as () => void)();
+      else if (hit && hit.object.userData.who) onPick(hit.object.userData.who as string);
     }
   });
   el.addEventListener(
@@ -277,6 +309,7 @@ export function factory3d(mount: HTMLElement, w: Workflow, onPick: (who: string)
       const p = (bubble.userData.ag as THREE.Object3D).position;
       bubble.position.set(p.x, 2.9, p.z);
     }
+    marks.forEach((m) => bob(m, t / 12)); // t runs 12 to a second here
     parcels.forEach((b) => {
       b.position.x += 0.03;
       if (b.position.x > span + 1.2) b.position.x = -1.2;
@@ -297,6 +330,7 @@ export function factory3d(mount: HTMLElement, w: Workflow, onPick: (who: string)
     setStep,
     setSteps,
     meet,
+    asking,
     stepCount: n,
     resetView() {
       theta = -0.7;

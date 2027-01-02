@@ -10,7 +10,7 @@ import { paintCity } from "../src/screens/city";
 import { app, norm, replaceState, state } from "../src/state";
 import { startTask, syncTasks } from "../src/tasks";
 
-vi.mock("../src/city", () => ({ city3d: () => ({ resetView() {}, dispose() {} }) })); // jsdom has no WebGL
+vi.mock("../src/city", () => ({ city3d: () => ({ asking() {}, resetView() {}, dispose() {} }) })); // jsdom has no WebGL
 
 const SHELL = readFileSync("index.html", "utf8").match(/<body>([\s\S]*)<script/)?.[1] ?? "";
 const replies = (byUrl: Record<string, unknown>) =>

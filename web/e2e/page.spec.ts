@@ -106,6 +106,83 @@ test("Playbooks opens on the library: a playbook installed here is found at once
   await expect(page.locator("#pb-lib pre")).toContainText("1. Make the new key <b>first</b>.");
 });
 
+// Where a building's starting camera draws a point on the canvas at box, for a line of n steps. It repeats
+// factory.ts's orbit (theta -0.7, phi 0.95, rad = max(13, span * 0.85 + 9), steps 4 apart): change both together.
+async function onBuildingScreen(page: Page, n: number, p: Vector3): Promise<{ x: number; y: number }> {
+  const box = await page.locator("#fac-stage canvas").boundingBox();
+  if (!box) throw new Error("no building canvas");
+  const { x, y, width: w, height: h } = box;
+  const span = (n - 1) * 4,
+    cx = span / 2,
+    rad = Math.max(13, span * 0.85 + 9),
+    theta = -0.7,
+    phi = 0.95;
+  const cam = new PerspectiveCamera(45, w / h, 0.1, 1000);
+  cam.position.set(cx + rad * Math.sin(phi) * Math.cos(theta), rad * Math.cos(phi), rad * Math.sin(phi) * Math.sin(theta));
+  cam.lookAt(cx, 0.8, 0);
+  cam.updateMatrixWorld();
+  const v = p.clone().project(cam);
+  return { x: x + ((v.x + 1) / 2) * w, y: y + ((1 - v.y) / 2) * h };
+}
+
+test('a task that waits for you puts a "?" over who waits, and a click on it opens the task', async ({ page }) => {
+  // the server's answers about tasks, made up here: two tasks in the 3rd starter workflow (investigator, investigator,
+  // you), one stopped at your step 3, one stopped by the investigator at step 1. The state this page saves stays here.
+  const sl = "support-escalation-triage",
+    started = Date.now() - 60_000,
+    at = new Date().toISOString();
+  const tasks = [
+    { id: "t-you", ticket: "PROJ-7", wfId: "wf-support", status: "running", started },
+    { id: "t-agent", ticket: "PROJ-8", wfId: "wf-support", status: "running", started },
+  ];
+  await page.route("**/api/state", async (r) => {
+    if (r.request().method() !== "GET") return r.fulfill({ json: { ok: true } });
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...((await res.json()) as object), tasks } });
+  });
+  await page.route(/\/api\/runs(\?|$)/, (r) => r.fulfill({ json: tasks.map((t) => ({ slug: sl, key: t.ticket, status: "needs-you", at })) }));
+  await page.route("**/api/progress", (r) =>
+    r.fulfill({
+      json: {
+        [`${sl}::PROJ-7`]: { slug: sl, key: "PROJ-7", step: 3, who: "human", status: "needs-you", at },
+        [`${sl}::PROJ-8`]: { slug: sl, key: "PROJ-8", step: 1, who: "investigator", status: "needs-you", at },
+      },
+    }),
+  );
+  await advisorSeen(page);
+  await page.goto("/");
+  await expect(page.locator("#city-stage canvas")).toHaveCount(1);
+  await page.waitForFunction(() => {
+    const saved = JSON.parse(localStorage.getItem("ai-fact") || "{}") as { tasks?: { status: string }[] };
+    return saved.tasks?.every((t) => t.status === "needs-you");
+  });
+
+  // a person's step has no figure in the city: its "?" floats 2.8 over the building (x 14, z 0, 3.1 tall; city.ts)
+  const overBuilding = await onCityScreen(page, new Vector3(14, 3.1 + 2.8, 0));
+  await expect(async () => {
+    await page.mouse.click(overBuilding.x, overBuilding.y);
+    await expect(page.locator("#city-form-card")).toHaveAttribute("data-task", "t-you", { timeout: 500 });
+  }).toPass();
+  await expect(page.locator("#tk-go")).toHaveText("▶ Continue");
+  await page.click("#cf-cancel");
+
+  // the investigator stands at x 14, z -2.3, with its "?" 3.6 up at the figure's 0.82 scale
+  const overAgent = await onCityScreen(page, new Vector3(14, 3.6 * 0.82, -2.3));
+  await page.mouse.click(overAgent.x, overAgent.y);
+  await expect(page.locator("#city-form-card")).toHaveAttribute("data-task", "t-agent");
+  await page.click("#cf-cancel");
+
+  // in the building, your step 3 has your figure at x 8, z 1.9, with the same "?" over it
+  const body = await onCityScreen(page, new Vector3(14, 3.1 / 2, 0));
+  await page.mouse.click(body.x, body.y);
+  await expect(page.locator("#fac-stage canvas")).toHaveCount(1);
+  const overYou = await onBuildingScreen(page, 3, new Vector3(8, 3.6 * 0.82, 1.9));
+  await expect(async () => {
+    await page.mouse.click(overYou.x, overYou.y);
+    await expect(page.locator("#city-form-card")).toHaveAttribute("data-task", "t-you", { timeout: 500 });
+  }).toPass();
+});
+
 test("clicking a building opens its line; Play walks the steps and live mode reads the server", async ({ page }) => {
   await advisorSeen(page);
   await page.goto("/");

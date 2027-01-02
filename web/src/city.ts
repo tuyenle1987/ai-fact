@@ -1,10 +1,19 @@
 /* ---------- SimCity-style city view ---------- */
 import * as THREE from "three";
-import { box, cone, person, walk } from "./people";
+import { askMark, bob, box, cone, dropMark, person, walk } from "./people";
 import { state } from "./state";
 import { agentOf, wfAgentIds, wfSteps } from "./workflow";
 
+/** A task that waits for the person: its building, the agent that stopped it (none for a person's step), and what a
+ * click on its "?" does. */
+export interface CityAsk {
+  wf: string;
+  agent?: string;
+  open: () => void;
+}
+
 export interface CityApi {
+  asking(at: CityAsk[]): void;
   resetView(): void;
   dispose(): void;
 }
@@ -72,7 +81,8 @@ export function city3d(
   const clickable: THREE.Object3D[] = [],
     movers: Mover[] = [],
     free: Mover[] = [], // the agents that run no step: they walk about and can be dragged
-    standing: THREE.Group[] = [];
+    standing: THREE.Group[] = [],
+    tops = new Map<string, THREE.Vector3>();
   const shirt = (id: string | undefined): number => PAL[Math.max(0, state.agents.findIndex((a) => a.id === id)) % PAL.length];
   function label(text: string): THREE.Sprite {
     const c = document.createElement("canvas");
@@ -125,12 +135,14 @@ export function city3d(
     const lab = label(w.name || "workflow");
     lab.position.set(x, h + 1.2, z);
     scene.add(lab);
+    tops.set(w.id, new THREE.Vector3(x, h + 2.8, z)); // a "?" over the building goes here, clear of its name
     // its agents stand in a row on the side the camera starts on: an agent works where it runs a step
     const crew = wfAgentIds(w);
     crew.forEach((id, k) => {
       const ag = person(shirt(id), agentOf(id)?.effort);
       ag.position.set(x + (k - (crew.length - 1) / 2) * 0.8, 0, z - 2.3);
       ag.userData.agent = id;
+      ag.userData.at = w.id;
       scene.add(ag);
       clickable.push(ag);
       standing.push(ag);
@@ -226,8 +238,37 @@ export function city3d(
    * parts, and the flag is on the group. */
   function flagged(ray: THREE.Raycaster, objs: THREE.Object3D[]): THREE.Object3D | null {
     let o: THREE.Object3D | null = ray.intersectObjects(objs, true)[0]?.object ?? null;
-    while (o && !o.userData.advisor && !o.userData.mainhall && !o.userData.wf && !o.userData.agent) o = o.parent;
+    while (o && !o.userData.open && !o.userData.advisor && !o.userData.mainhall && !o.userData.wf && !o.userData.agent) o = o.parent;
     return o;
+  }
+
+  const marks: THREE.Sprite[] = [];
+  /** A "?" over the agent that stopped each task in at, where it stands in front of the task's building, or over the
+   * building when no agent stands for it (a person's step). A click on that agent or the "?" calls its open. One "?"
+   * an agent or building: the first task waiting there. */
+  function asking(at: CityAsk[]): void {
+    marks.splice(0).forEach((m) => dropMark(m, clickable));
+    standing.forEach((g) => delete g.userData.open);
+    at.forEach(({ wf, agent, open }) => {
+      const ag = standing.find((g) => g.userData.at === wf && g.userData.agent === agent),
+        top = tops.get(wf);
+      if (ag) {
+        if (ag.userData.open) return;
+        const m = askMark(3.6, 1.2);
+        ag.add(m);
+        ag.userData.open = open;
+        marks.push(m);
+      } else if (top && !marks.some((m) => m.userData.over === wf)) {
+        const m = askMark(top.y, 1.4);
+        m.position.x = top.x;
+        m.position.z = top.z;
+        m.userData.over = wf;
+        m.userData.open = open;
+        scene.add(m);
+        clickable.push(m);
+        marks.push(m);
+      }
+    });
   }
   let drag = false,
     moved = 0,
@@ -276,7 +317,8 @@ export function city3d(
     }
     if (moved >= 6) return;
     const o = flagged(rayAt(e), clickable);
-    if (o?.userData.advisor) onAdvisor();
+    if (o?.userData.open) (o.userData.open as () => void)();
+    else if (o?.userData.advisor) onAdvisor();
     else if (o?.userData.agent) onAgent(o.userData.agent as string);
     else if (o?.userData.mainhall) onMainHall();
     else if (o?.userData.wf) onEnter(o.userData.wf as string);
@@ -307,6 +349,7 @@ export function city3d(
       if (vx || vz) m.wk.rotation.y = Math.atan2(vx, vz);
       walk(m.wk, t * 7 + m.ph, true);
     });
+    marks.forEach((m) => bob(m, t));
     const dayT = (Math.sin(t * 0.07) + 1) / 2,
       ang = t * 0.07;
     dl.intensity = 0.35 + dayT * 0.6;
@@ -325,6 +368,7 @@ export function city3d(
   }
   window.addEventListener("resize", onResize);
   return {
+    asking,
     resetView() {
       theta = -0.8;
       phi = 0.82;

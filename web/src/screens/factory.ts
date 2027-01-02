@@ -5,10 +5,12 @@ import { factory3d } from "../factory";
 import { byId, esc, field, slug, toast } from "../helpers";
 import { manaHTML } from "../hud";
 import { openChat } from "../popups/chat";
+import { openTask } from "../popups/tasks";
 import { state } from "../state";
 import { statusText, syncTasks } from "../tasks";
 import type { ProgressRow } from "../types";
 import { goTab, ui } from "../ui";
+import { watchWaiting } from "../waiting";
 import { agentOf, wfAgentIds, wfSteps, whoName } from "../workflow";
 
 export function paintFactory(): void {
@@ -31,7 +33,7 @@ export function paintFactory(): void {
       <div id="fac-hud" style="position:absolute;top:12px;left:12px;z-index:4;background:#000a;color:#fff;border-radius:10px;padding:9px 13px;font-size:12.5px;line-height:1.5;pointer-events:none">
         <div style="font-weight:700;font-size:13px" id="hud-name"></div><div id="hud-step"></div><div id="hud-meta" style="opacity:.8"></div><div class="mana-bars">${manaHTML()}</div>
       </div>
-      <div id="fac-controls" style="position:absolute;left:0;right:0;bottom:0;z-index:6;background:#000b;color:#fff;padding:10px 14px">
+      <div id="fac-controls"style="position:absolute;left:0;right:0;bottom:0;z-index:6;background:#000b;color:#fff;padding:10px 14px">
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <button class="btn sm" id="fac-back">← Factory</button>
           <select id="fac-pick" style="max-width:200px;width:auto">${state.workflows.map((x) => `<option value="${x.id}" ${x.id === sel ? "selected" : ""}>${esc(x.name || "Untitled")}</option>`).join("")}</select>
@@ -72,6 +74,28 @@ export function paintFactory(): void {
   }
   const api = factory3d(byId("fac-stage"), w, openAsk);
   ui.factoryApi = api;
+  // a "?" over whoever waits for you at a step of this building: a click on it, or on that figure, opens its task
+  const refresh = watchWaiting(
+    byId("fac-stage"),
+    () => state.tasks.filter((t) => t.wfId === sel),
+    (ws) =>
+      api.asking(
+        ws.flatMap(({ task, step }) =>
+          step === undefined
+            ? []
+            : [
+                {
+                  step,
+                  open: () => {
+                    goTab("city"); // the task pop-up draws into Main Hall's card, which only the city screen has
+                    openTask(task);
+                  },
+                },
+              ],
+        ),
+      ),
+    pills,
+  );
   const status = byId("fac-status"),
     scrub = byId<HTMLInputElement>("fac-scrub"),
     play = byId("fac-play"),
@@ -143,7 +167,7 @@ export function paintFactory(): void {
   };
   byId("fac-reset").onclick = () => api.resetView();
   async function pollLive(): Promise<void> {
-    syncTasks(pills);
+    syncTasks(refresh);
     try {
       const p = await getJSON<Record<string, ProgressRow>>("/api/progress"),
         pre = slug(w.name) + "::"; // every ticket in this building

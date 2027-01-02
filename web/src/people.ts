@@ -130,6 +130,42 @@ export function person(shirt: number, effort: string | undefined): THREE.Group {
   return g;
 }
 
+/** The "?" over whoever waits for the person's answer: a yellow disc, y its height as it bobs. */
+export function askMark(y: number, size: number): THREE.Sprite {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#f5c518";
+  g.beginPath();
+  g.arc(32, 32, 30, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = "#13151a";
+  g.font = "bold 46px Arial";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText("?", 32, 35);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  sp.scale.set(size, size, 1);
+  sp.position.y = y;
+  sp.userData.y = y;
+  return sp;
+}
+
+/** Moves a "?" up and down by a little around its height, at time t in seconds. */
+export function bob(m: THREE.Object3D, t: number): void {
+  m.position.y = (m.userData.y as number) + Math.sin(t * 3) * 0.1;
+}
+
+/** Takes a "?" out of the scene, and out of list when it is in it. */
+export function dropMark(m: THREE.Sprite, list: THREE.Object3D[]): void {
+  m.parent?.remove(m);
+  const k = list.indexOf(m);
+  if (k >= 0) list.splice(k, 1);
+  m.material.map?.dispose();
+  m.material.dispose();
+}
+
 export function walk(g: THREE.Object3D, p: number, moving: boolean): void {
   const pt = g.userData.parts as Limbs | undefined;
   if (!pt) return;

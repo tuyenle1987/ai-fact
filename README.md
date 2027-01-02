@@ -176,6 +176,12 @@ a design change, any prod write, or anything it's unsure of — with a "needs yo
 comment. It never closes the ticket unless you set a move-to. Main Hall → Tasks
 mirrors status (queued → running → needs you → done) from `runs.jsonl`.
 
+When a task waits for you, a "?" floats over whoever waits. In its building, it is
+over the figure at the step where the task stopped: the agent that stopped it, or you
+at your own step. In the city, it is over that agent in front of the building, or over
+the building when the task waits at your step. Click the "?" or the figure to open the
+task, where ▶ Continue is. The page checks for a new stop every 15 seconds.
+
 ## Agent memory
 
 Each agent keeps its own memory in SQLite (`index.db`) and recalls it later. It

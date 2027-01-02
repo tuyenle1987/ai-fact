@@ -12,11 +12,12 @@ import { NARROW, closeForm } from "../popups/frame";
 import { openHelp } from "../popups/help";
 import { openKnowledge } from "../popups/knowledge";
 import { openPlaybooks } from "../popups/playbooks";
-import { openTasks } from "../popups/tasks";
+import { openTask, openTasks } from "../popups/tasks";
 import { openWatchers } from "../popups/watchers";
 import { openWorkflows } from "../popups/workflows";
 import { state } from "../state";
 import { goTab, ui } from "../ui";
+import { watchWaiting } from "../waiting";
 import { agentName } from "../workflow";
 
 const TABS: [go: string, label: string, open: () => unknown][] = [
@@ -91,7 +92,7 @@ export function paintCity(): void {
         TABS.find(([go]) => go === b.dataset.go)?.[2]();
       }),
   );
-  ui.cityApi = city3d(
+  const city = (ui.cityApi = city3d(
     byId("city-stage"),
     (id) => {
       ui.selFac = id;
@@ -101,5 +102,9 @@ export function paintCity(): void {
     openAdvisor,
     (id) => openChat(agentName(id)),
     openAssign,
+  ));
+  // a "?" over whoever waits for you, at the building its task waits in: a click on it, or on that figure, opens it
+  watchWaiting(byId("city-stage"), () => state.tasks, (ws) =>
+    city.asking(ws.map(({ task, who }) => ({ wf: task.wfId, agent: who, open: () => openTask(task) }))),
   );
 }

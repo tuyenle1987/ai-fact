@@ -5,7 +5,7 @@ import { paintCity } from "../src/screens/city";
 import { app, norm, replaceState } from "../src/state";
 import type { AdvisorStatus } from "../src/types";
 
-vi.mock("../src/city", () => ({ city3d: () => ({ resetView() {}, dispose() {} }) })); // jsdom has no WebGL
+vi.mock("../src/city", () => ({ city3d: () => ({ asking() {}, resetView() {}, dispose() {} }) })); // jsdom has no WebGL
 
 const SHELL = readFileSync("index.html", "utf8").match(/<body>([\s\S]*)<script/)?.[1] ?? "";
 const READY: AdvisorStatus = {
