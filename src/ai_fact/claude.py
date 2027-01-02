@@ -6,6 +6,7 @@ Each kind of call keeps its exact flags. Every one runs with cwd = the data dir 
 Callers keep their own streaming, timeouts and error handling.
 """
 
+import functools
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from ai_fact import paths
+from ai_fact import board, paths
 
 SNAPSHOT_OFF = (2, 1, 267)  # the first Claude Code with --system-prompt-snapshot
 
@@ -86,11 +87,14 @@ def agent_argv(
     tools: Iterable[object],
     session_id: str,
     create: bool,
+    version: str | None,
     persona: str | None = None,
     fork: bool = False,
 ) -> list[str]:
     """One workflow step or meeting turn in an agent's own session: made with --session-id the first time,
-    else --resume'd. fork resumes a copy that is never saved, so the agent's own session stays as it was."""
+    else --resume'd. fork resumes a copy that is never saved, so the agent's own session stays as it was. The
+    persona goes on every turn, and with the snapshot off a resumed turn reads it as it is now; the flag came in
+    2.1.267 (version: the installed one's), so older ones go without, as advisor_argv does."""
     argv = [paths.claude_bin(), "-p", "--model", model, *(["--effort", effort] if effort else [])]
     argv += ["--restricted", "--tools", "Bash", "--permission-mode", "dontAsk"]
     allowed = safe_tools(tools)
@@ -98,10 +102,11 @@ def agent_argv(
         argv += ["--allowedTools", *allowed]
     if create:
         argv += ["--session-id", session_id]
-        if persona is not None:
-            argv += ["--append-system-prompt", persona]  # persona only on creation
     else:
         argv += ["--resume", session_id, *(["--fork-session", "--no-session-persistence"] if fork else [])]
+    if persona is not None:
+        snapshot = [] if older(version, SNAPSHOT_OFF) else ["--system-prompt-snapshot", "off"]
+        argv += ["--append-system-prompt", persona, *snapshot]
     return [*argv, prompt]
 
 
@@ -130,8 +135,13 @@ def job_argv(
 
 
 def reason_argv(prompt: str) -> list[str]:
-    """An agent answering a question from its memory (the page's click-to-ask)."""
-    return [paths.claude_bin(), "-p", "--model", "opus", prompt]
+    """An agent answering a question from its memory (the page's click-to-ask for an agent with no session yet), as
+    side_argv runs: no tools and no MCP, and nothing of it is saved as a session."""
+    return [
+        paths.claude_bin(),
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--no-session-persistence", prompt],
+    ]
 
 
 def side_argv(*, prompt: str, session_id: str) -> list[str]:
@@ -205,6 +215,7 @@ def agent_turn(
     tools: Iterable[object],
     session_id: str,
     create: bool,
+    version: str | None,
     persona: str | None = None,
     fork: bool = False,
     timeout: float = 1800,
@@ -217,6 +228,7 @@ def agent_turn(
         tools=tools,
         session_id=session_id,
         create=create,
+        version=version,
         persona=persona,
         fork=fork,
     )
@@ -289,6 +301,25 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
 def version(*, timeout: float = 10) -> subprocess.CompletedProcess[str]:
     """Raises FileNotFoundError / TimeoutExpired, as the calls below do."""
     return _run(version_argv(), timeout)
+
+
+def installed_version() -> str | None:
+    """The version `claude --version` printed first ("2.1.358 (Claude Code)" gives 2.1.358), or None when it did not
+    run or printed nothing."""
+    try:
+        r = version()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.strip().splitlines()
+    if r.returncode != 0 or not lines:
+        return None
+    return board.clean(re.sub(r"\s*\(Claude Code\)\s*$", "", lines[0]))[:100] or None
+
+
+@functools.cache
+def agent_version() -> str | None:
+    """installed_version(), asked once per process: every agent turn goes by it."""
+    return installed_version()
 
 
 def auth_status(*, timeout: float = 15) -> subprocess.CompletedProcess[str]:

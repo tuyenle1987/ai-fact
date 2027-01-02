@@ -70,8 +70,9 @@ class RunStarted(BaseModel):
 
 
 class RunHistory(RootModel[list[Any]]):
-    """Every line of runs.jsonl that is JSON, as written: the runner's {slug, key, status, at, kind} records
-    and whatever an agent appended (a workflow's skill asks it for {ticket, workflow, status, pr, at})."""
+    """Every line of runs.jsonl that is JSON, as written: the runner's {slug, key, status, at, kind} records (a
+    watcher's with the session it saved) and whatever an agent appended (a workflow's skill asks it for {ticket,
+    workflow, status, pr, at})."""
 
 
 class RunLog(BaseModel):

@@ -21,8 +21,8 @@ def read_board(slug: str, key: str) -> dict[str, Any]:
 
 
 def post_board(slug: str | None, key: str | None, text: Any) -> dict[str, Any]:
-    """A person's post, only to an installed factory's board (as starting a run asks). One over the cap is refused,
-    where board.post would cut it: the person can shorten it."""
+    """A person's post, only to an installed factory's board (as starting a run asks). One over the page's cap is
+    refused, so the person can shorten it: the board itself keeps any post whole."""
     slug = clean_slug(slug)
     if not paths.run_spec(slug).exists():
         raise ValueError(f"{slug} is not installed")

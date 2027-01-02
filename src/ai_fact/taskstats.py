@@ -88,8 +88,8 @@ def measure(slug: str, key: str, rounds: int = 0, until: str | None = None) -> d
     start, last = timed[0][1], timed[-1][1]
     going = not _finished(timed[-1][0])
     stop = max(last, _time(until) or last) if going and until else last
-    # each line holds its run's loop count, and a re-run after a gate counts from 0 again: a drop closes a
-    # run's count, and the running orchestrator's `rounds` may be ahead of its last line
+    # each line holds its run's loop count, and a re-run that starts over (its cursor lost) counts from 0 again: a
+    # drop closes a run's count, and the running orchestrator's `rounds` may be ahead of its last line
     counts = [r["rounds"] for r, _ in timed if isinstance(r.get("rounds"), int)]
     done = sum(a for a, b in itertools.pairwise(counts) if b < a)
     out = {"total_s": stop - start, "waiting_s": 0.0, "review_rounds": float(done + max([rounds, *counts[-1:]]))}

@@ -166,6 +166,6 @@ def test_what_was_installed_runs(sandbox: Sandbox, installed: dict[str, dict[str
     assert SKILL in watch["argv"]
     r = ai_fact("run", "fix-bugs", "PROJ-4")
     assert r.returncode == 0, (sandbox.data / "logs" / "fix-bugs__PROJ-4.log").read_text()
-    dev = sandbox.claude_calls()[1]["argv"]
+    dev = [c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"]][1]
     assert dev[dev.index("--append-system-prompt") + 1] == PERSONA, "the installed agent is the step's persona"
     assert not sandbox.launchctl_log.exists()

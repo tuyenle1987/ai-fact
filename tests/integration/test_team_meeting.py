@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from ai_fact import knowledge, memory, orchestrator, paths
+from ai_fact import board, knowledge, memory, orchestrator, paths
 from ai_fact import playbooks as pb
 from tests.conftest import Sandbox
 
@@ -82,6 +82,9 @@ def team(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, hand_made: Path) -> 
 def met_twice(team: Team, hand_made: Path) -> str:
     """Two runs' meetings, the second before anyone approved the first one's. Returns hand-made as it was."""
     before = hand_made.read_text()
+    for key in ("PROJ-7", "PROJ-7b"):  # each run's replies, on its board
+        for n, who, out in HIST:
+            board.post("w", key, who, out, step=n, kind="step")
     orchestrator.meeting(STEPS, "w", "PROJ-7", HIST)
     orchestrator.meeting(STEPS, "w", "PROJ-7b", HIST)  # the next run's meeting, before anyone approved the first one's
     return before
@@ -128,12 +131,12 @@ def test_in_the_second_round_the_first_speaker_hears_everyone(team: Team) -> Non
 
 
 @pytest.mark.usefixtures("met_twice")
-def test_each_steps_summary_reaches_the_agents_and_the_note_taker(team: Team) -> None:
+def test_each_steps_reply_reaches_the_agents_and_the_note_taker(team: Team) -> None:
     heard, notes = team.heard, team.notes
-    why = "each step's summary (the end of its reply) reaches the agents and the note-taker"
-    assert "step 1 [dev]: " in heard[0], why
-    assert "so: fixed it" in heard[0], why
-    assert "so: fixed it" in notes[0], why
+    why = "each step's reply, on the board, reaches the agents and the note-taker"
+    assert "\n[dev] " + "x" * 400 + " so: fixed it\n[rev] LOOKS GOOD\n" in heard[0], why
+    assert "\n[dev] " + "x" * 400 + " so: fixed it\n[rev] LOOKS GOOD\n" in notes[0], why
+    assert "step 1 [dev]: " + "x" * 287 + " so: fixed it" in notes[0], "and its step record"
 
 
 def test_no_playbook_is_written_before_a_person_approves(met_twice: str, hand_made: Path) -> None:
@@ -401,4 +404,4 @@ def test_the_meeting_hears_every_round_of_a_loop(specs: Team) -> None:
     team = specs
     assert team.met_in("m9")
     first_turn = next(h for h in team.heard if h.startswith("Team meeting"))
-    assert first_turn.count("step 2 [rev]") == 2, "the meeting hears every round of a loop"
+    assert first_turn.count("\n[rev] ") == 2, "the meeting hears every round of a loop: each reply is on the board"

@@ -51,7 +51,8 @@ def run_spec(slug: str) -> Path:
 
 
 def run_state(slug: str, key: str) -> Path:
-    """A workflow run's resume cursor: where a re-run starts after a human step or a killed meeting."""
+    """A workflow run's resume cursor: where a re-run starts, after a person's step, at a gate's step, or where a
+    killed run or meeting stopped."""
     return runs_dir() / f"{slug}__{key or 'nokey'}.state.json"
 
 

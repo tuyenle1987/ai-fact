@@ -293,12 +293,39 @@ def test_a_watcher_runs_its_skill_on_the_ticket_with_last_weeks_memory(
     out = capsys.readouterr().out
     assert "Reading the sources.\n" in out
     assert out.endswith("=== end: done ===\n")
-    assert runs_log(sandbox) == [{"slug": "watch-prs", "key": "PROJ-7", "status": "done", "kind": "playbook"}]
+    [line] = runs_log(sandbox)
+    assert line == {
+        "slug": "watch-prs",
+        "key": "PROJ-7",
+        "status": "done",
+        "kind": "playbook",
+        "session": line["session"],
+    }
+    assert (sandbox.data / ".fake-claude" / "sessions" / f"{line['session']}.jsonl").exists(), "the session it saved"
     [report] = (sandbox.data / "logs").glob("watch-prs-*.md")
     assert report.read_text().startswith("fake report on: Your recent work")
     recalled = [(r["kind"], r["text"][:15]) for r in memory.recall("pr-watcher", k=5)["results"]]
     assert recalled[:2] == [("output", "fake report on:"), ("input", "Your recent wor")]
     assert memory.recall("__system__")["results"][0]["text"] == report.read_text(), "a watcher's report is indexed"
+
+
+@pytest.mark.usefixtures("terminal", "watcher")
+def test_the_runs_line_names_the_session_the_streams_first_event_carrying_one_named(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = [
+        {"type": "system", "subtype": "hook"},
+        {"type": "system", "subtype": "init", "session_id": 7},
+        {"type": "system", "subtype": "init", "session_id": "s-first"},
+        {"type": "result", "is_error": False, "result": "ok", "session_id": "s-later"},
+    ]
+    body = "\n".join(f"echo '{json.dumps(e)}'" for e in events)
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "claude-streams", body)))
+    assert run("watch-prs") == 0
+    assert runs_log(sandbox)[0]["session"] == "s-first"
+    monkeypatch.setenv("AI_FACT_CLAUDE", str(script(sandbox.bin / "claude-quiet", 'echo \'{"type": "result"}\'')))
+    assert run("watch-prs") == 0
+    assert "session" not in runs_log(sandbox)[1], "a stream that names none"
 
 
 @pytest.mark.usefixtures("terminal", "watcher")

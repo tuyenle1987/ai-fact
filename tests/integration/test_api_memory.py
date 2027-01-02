@@ -129,7 +129,10 @@ def test_an_agent_reasons_from_its_persona_and_its_memory(api: TestClient, sandb
 
     [call] = sandbox.claude_calls()
     prompt = call["argv"][-1]
-    assert call["argv"] == ["-p", "--model", "opus", prompt]
+    assert call["argv"] == [
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--no-session-persistence", prompt],
+    ], "no tools, no MCP, and nothing of it saved as a session"
     assert prompt.startswith("You are dev.\n\nThis is your memory of what you have done and been asked:\n- [")
     assert prompt.endswith(
         "] fixed the null check\n\nQuestion: what about the null check?\n"
@@ -200,7 +203,10 @@ def test_when_the_copy_of_its_session_fails_the_agent_answers_from_memory(
 
     side, mem = (c["argv"] for c in sandbox.claude_calls())
     assert side[-5:-1] == ["--resume", "s1", "--fork-session", "--no-session-persistence"]
-    assert mem == ["-p", "--model", "opus", mem[-1]]
+    assert mem == [
+        *["-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--no-session-persistence", mem[-1]],
+    ]
     answer = f"fake reply (session ) to: {mem[-1][:60]}\ndone. LOOKS GOOD"
     assert (r.status_code, r.json()) == (200, {"agent": "dev", "answer": answer, "used": 1, "mode": "memory"})
     assert asked("dev") == [f"Q: the null check? — A(reasoned): {answer}"]

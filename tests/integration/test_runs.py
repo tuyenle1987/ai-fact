@@ -48,7 +48,7 @@ def test_a_workflow_runs_as_a_team(sandbox: Sandbox) -> None:
 
     sessions = json.loads((sandbox.data / "runs" / "agent-sessions.json").read_text())
     assert set(sessions) == {"dev", "rev"}
-    calls = [c["argv"] for c in sandbox.claude_calls()]
+    calls = [c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"]]  # asked once, first
     first, second = calls[0], calls[1]
     assert first[:6] == ["-p", "--model", "sonnet", "--effort", "high", "--restricted"]
     assert first[first.index("--session-id") + 1] == sessions["dev"]
@@ -138,7 +138,15 @@ def test_a_watcher_runs_its_skill_in_one_session(sandbox: Sandbox, monkeypatch: 
     ]
     [report] = (sandbox.data / "logs").glob("watch-prs-*.md")
     assert report.read_text() == f"fake report on: {prompt[:60]}"
-    assert runs_log(sandbox) == [{"slug": "watch-prs", "key": "PROJ-7", "status": "done", "kind": "playbook"}]
+    [line] = runs_log(sandbox)
+    assert line == {
+        "slug": "watch-prs",
+        "key": "PROJ-7",
+        "status": "done",
+        "kind": "playbook",
+        "session": line["session"],
+    }
+    assert (sandbox.data / ".fake-claude" / "sessions" / f"{line['session']}.jsonl").exists(), "the session it saved"
     assert "fake report on: Check the PRs" in ai_fact("memory", "recall", "pr-watcher").stdout
 
 

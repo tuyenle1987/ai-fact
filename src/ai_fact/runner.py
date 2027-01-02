@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
 
     started = datetime.datetime.now().astimezone()
     ts = started.isoformat(timespec="seconds")
-    out, err, failed = "", "", False
+    out, err, failed, session = "", "", False, None
     try:
         p = claude.start_playbook(
             model=str(spec.get("model", "opus")), tools=spec.get("tools") or [], skill=skill, prompt=prompt
@@ -193,7 +193,10 @@ def main(argv: list[str] | None = None) -> NoReturn:
             ev = show(line)
             if ev is None:
                 raw.append(line)
-            elif ev.get("type") == "result":
+                continue
+            if session is None and isinstance(ev.get("session_id"), str):  # the first event naming it
+                session = ev["session_id"]
+            if ev.get("type") == "result":
                 out, failed = ev.get("result") or "", bool(ev.get("is_error"))
         p.wait()
         timer.cancel()
@@ -205,6 +208,8 @@ def main(argv: list[str] | None = None) -> NoReturn:
         status, err = "failed", str(e)
 
     rec = {"slug": slug, "key": key, "status": status, "at": ts, "kind": spec.get("kind", "playbook")}
+    if session:  # the Claude session the run saved
+        rec["session"] = session
     with open(paths.runs_log(), "a") as f:
         f.write(json.dumps(rec) + "\n")
 

@@ -49,7 +49,7 @@ Everything the app writes lives in `$AI_FACT_HOME`, by default `~/.ai-fact`:
 ```
 config.json               the page's saved state
 runs/<slug>.json          a run-spec, written at install
-runs/<slug>__<KEY>.state.json   where a stopped workflow picks up again
+runs/<slug>__<KEY>.state.json   where a stopped or killed workflow picks up again
 runs/agent-sessions.json  each agent's claude session id
 runs/advisor-session.json the advisor's claude session id
 runs/advisor-context.md   what the advisor appends to its system prompt: advisor.md, the README, these notes
@@ -57,6 +57,7 @@ runs/progress.jsonl       step-by-step progress the 3D factory shows
 runs/locks/               one lock per agent: an agent does one step at a time
 logs/<slug>[__<KEY>].log  a run's log; logs/<slug>-<stamp>.md its report
 logs/<slug>[__<KEY>].board.jsonl  a task's board: one post per line, kept like the log
+logs/<slug>[__<KEY>].board.summary.json  a summary of a long board's oldest posts
 logs/advisor.jsonl        the advisor's chat: one message per line
 logs/chats/<agent>.jsonl  an agent's chat in the chat box: one message per line
 playbooks/                what discovery found, drafts, proposals, the archive
@@ -198,16 +199,33 @@ reach is up to the tool's own login, so give each login read access only.
 3. A watcher runs in one claude session: its SKILL.md is appended to the system prompt, its
    tools are the allowlist, under `--restricted --permission-mode dontAsk`. The runner prints
    the stream as it comes, then writes the report, a `runs.jsonl` line and the agent's memory.
+   The line's `session` is the Claude session the run saved: the first stream event that names one.
 4. A workflow (`kind: workflow`) with steps starts `ai-fact orchestrate` as a child process.
    Each step is its agent's own persistent claude session (`--session-id` the first time,
    `--resume` after), handed the task's board (below): what the steps before it said and what
-   anyone posted. Its prompt also lists the library's 5 best matches for the step's `do` text,
-   leaving out the workflow's own skill (its slug), and says to read one with
-   `ai-fact playbooks read <slug>` if it fits, since the agent runs with Bash and no Skill tool;
+   anyone posted. The agent's persona file goes on every turn (made, resumed, or a meeting's
+   forked copy), read as it is then. On Claude Code 2.1.267 or newer the turn also gets
+   `--system-prompt-snapshot off`, as the advisor's does, so an edited persona reaches the next
+   turn; the version is asked once per run. Its prompt also lists the library's 5 best
+   matches for the step's `do` text, leaving out the workflow's own skill (its slug), and says
+   to read one with `ai-fact playbooks read <slug>` if it fits, since the agent runs with Bash
+   and no Skill tool;
    a step given that list also gets the allow rule `Bash(ai-fact playbooks read *)`. No match
-   means no list and no rule, and a library error leaves both out. A review loop
-   repeats up to its cap. A human step stops the run, and the
-   next `ai-fact run` picks up after it; a reply that says NEEDS YOU stops it too. The cursor
+   means no list and no rule, and a library error leaves both out. A review loop ends when a
+   step in it replies with LOOKS GOOD as its last non-empty line (any case, with Markdown marks,
+   the spaces around it and one trailing `.` or `!` taken off). That ends the round: the rest of
+   it does not run, the task goes on at the step after the loop, and the log says `(loop round R:
+   clean at step N, on to step M)`. A LOOKS GOOD earlier in a reply, or in "not LOOKS GOOD", does
+   not count. Each step in the loop gets one more prompt line saying so. With no such reply by
+   the loop's last step, the task goes back to its first step, up to the cap. After each agent
+   step the run saves its cursor, `runs/<slug>__<KEY>.state.json` (a temp file, then a rename):
+   the step a re-run starts at, the loop count, the replies so far and the workflow's `id`. So a
+   run killed during its steps starts again at the step it was on, and one killed in its meeting
+   holds the meeting again. A human step stops the run, and the next `ai-fact run` picks up
+   after it; a reply that says NEEDS YOU stops it too, and the next run does that step again.
+   Resuming keeps the cursor until the next save replaces it, so a run killed right after it
+   resumes starts there again. A task that ends deletes it once its meeting is over, before the
+   decision below, so a run killed while it decides starts over at step 1. The cursor
    keeps the workflow's `id`: when another workflow making the same slug was installed since,
    the run stops without resuming and keeps it, until the page runs the task again (which
    installs the task's own workflow first). A cursor or run-spec with no `id` (an older page
@@ -227,25 +245,25 @@ holds one run-spec: another workflow making the same slug, or a playbook, would 
 never the workflow itself, and with none the task is done as before, with no extra claude call. A
 ticket with 10 `moved` lines in `runs.jsonl` in the last 24 hours is done without asking. Otherwise
 one no-tools claude call (`playbooks.claude`, system `ONLY_JSON`, tag `decider`) hears the
-workflow's name and what it does, the ticket, the task's board and the candidates, and answers
-`{decision, why}`: `done` or a candidate's id (the schema's enum). Anything else, a failed call or
-one the 15-minute cap kills, is done. The decision goes on the task's board (kind `decision`). A
-move holds `services.runs.starting()` from its checks to the next run's first log line, so a second
-move of the ticket into that factory at once finds this run going. It checks that the next factory
-is still installed as that workflow, is not running the ticket, and is not waiting for a person on
-it (a resume cursor in `runs/<slug>__<KEY>.state.json`, or a last `runs.jsonl` line that says
-`needs-you`: a run started there would go on without the person), and the cap again. It
-opens `runs.jsonl` before the start (the cap counts its line, so a move it cannot record never
-starts), posts a `handoff` post and then a copy of every post of this task on that factory's board
-(who, kind and full text kept, `from` naming the factory the post was written in, no step number:
-on the next board it would read as that factory's own step), starts its run with
+workflow's name and what it does, the ticket, the board as a step reads it and the candidates,
+and answers `{decision, why}`: `done` or a candidate's id (the schema's enum). Anything else, a
+failed call or one the 15-minute cap kills, is done. The decision goes on the task's board (kind
+`decision`). A move holds `services.runs.starting()` from its checks to the next run's first
+log line, so a second move of the ticket into that factory at once finds this run going. It checks
+that the next factory is still installed as that workflow, is not running the ticket, and is not
+waiting for a person on it (a resume cursor in `runs/<slug>__<KEY>.state.json`, or a last
+`runs.jsonl` line that says `needs-you`: a run started there would go on without the person), and
+the cap again. It opens `runs.jsonl` before the start (the cap counts its line, so a move it cannot
+record never starts), posts a `handoff` post and then a copy of every post of this task on that
+factory's board (who, kind and full text kept, `from` naming the factory the post was written in, no
+step number: on the next board it would read as that factory's own step), starts its run with
 `services.runs.start_run`, and writes its `moved` line (with `to`, `toId` and `why`, timed just
 before the start). The task's last progress line says `moved` too; its numbers are saved as a
 finished task's, and the ticket's next task in this factory starts fresh. A move that cannot happen
 leaves the task done, and its board says why (and the next board too, when its run did not start).
 The page installs every workflow a task can reach through `next` before it runs it, skipping one
-whose slug an earlier one in that pass already uses, and turns a `moved` line into a moved task
-plus one running task in the next workflow. It reads `GET /api/runs?since=` the start of its oldest
+whose slug an earlier one in that pass already uses, and turns a `moved` line into a moved task plus
+one running task in the next workflow. It reads `GET /api/runs?since=` the start of its oldest
 running or needs-you task (ms, less 2 s): the last 200 lines plus every line timed since then (the
 newest 5000), so a `moved` line that 200 other runs followed still reaches its task. A task at
 needs-you follows only the lines after its stop, so one continued from a terminal moves on or ends
@@ -273,7 +291,8 @@ agent the way Claude Code's `/btw` does: `POST /api/reason` resumes a copy of th
 that is never saved (`--resume <id> --fork-session --no-session-persistence`), with no tools and no
 MCP servers (`--tools ""`, `--strict-mcp-config`, `--restricted`). It takes no agent lock, so a step
 running in that session goes on and the question does not wait for it. With no session yet, or when
-the copy fails or times out, the agent answers from its persona and recalled memory instead; the
+the copy fails or times out, the agent answers from its persona and recalled memory instead, in a
+call with the same flags and `--no-session-persistence`, so nothing of it is saved as a session; the
 reply's `mode` (`session` or `memory`) says which, and the chat shows it. Each agent keeps its chat in
 `logs/chats/<agent>.jsonl`, the name lowercased with only a-z, 0-9 and `-` kept (`item` if nothing
 is left) and, when that is not the name itself, `_` and a hash of the name after it, so `Dev` and
@@ -438,11 +457,9 @@ A task is one workflow on one ticket. Its board, `logs/<slug>__<KEY>.board.jsonl
 (`logs/<slug>.board.jsonl` with no ticket), holds one post per line: `{at, who, step, kind,
 text}`. The orchestrator posts each step's reply (kind `step`), an agent posts with `ai-fact
 board post` (kind `post`, named after its step in the run-spec), the person posts through
-`POST /api/board` (kind `person`), and the meeting posts its outcome (kind `meeting`). A post is
-at most 4,000 characters: a step's reply keeps its end, where its summary is, and any other post
-keeps its start. Every agent step's prompt carries the newest posts that fit in 60,000 bytes of
-UTF-8, names, indents and the cut note included: claude gets the prompt as one argument, which
-Linux caps at 128 KiB. Its one board allow rule, `Bash(ai-fact board post <slug> <KEY> <n> *)`
+`POST /api/board` (kind `person`), and the meeting posts its outcome (kind `meeting`). The board
+keeps every post whole. `POST_MAX`, 4,000 characters, is only the page's limit for a person's
+post. Its one board allow rule, `Bash(ai-fact board post <slug> <KEY> <n> *)`
 built from the cleaned names, lets it post only to its own task, as its own step. A key with no
 letter or digit counts as no ticket for the board command, the orchestrator (its state file and
 progress lines) and the server alike, so `-` in the command always means the task's no-ticket
@@ -456,16 +473,53 @@ take is handed on after what it could read. The board is kept like the log, and 
 the same ticket adds to it. `POST /api/board` refuses a factory that is not installed, as
 starting a run does.
 
+Every agent step, the meeting and the decider read the board through `board.prompt_text(slug,
+key, extra)`: the whole board, then `extra` (the replies it could not take), so all three read
+the same text for the same board. It is at most `PROMPT_MAX`, 60,000 bytes of UTF-8 with names,
+indents and notes, because claude gets a step's prompt as one argument, which Linux caps at
+128 KiB. A board that fits is shown whole, joined as `render()` joins it, with no claude call.
+Past that, a summary stands in for the oldest posts. It is saved next to the board, with
+`.summary.json` in place of `.jsonl`, as `{covers, text, at}`: how many of the board's posts it
+covers (counted from the file's first line), its text, and when it was made. It is written to a
+temp file in the same folder, then renamed over the old one. A saved summary is used again while
+its block and the posts after it fit. When they do not, a new one folds the old summary and the
+oldest posts after it, and leaves whole the newest posts that fit in `PROMPT_MAX // 2` bytes.
+
+A new summary is one claude call through `playbooks.claude` (tag `board`): no tools, no MCP, no
+saved session, and the prompt on stdin. It asks Claude to keep every finding, decision, must-fix
+item and open question, with who posted it, and every link, ticket key, PR number, file path and
+number as written. A post over 20,000 bytes goes in as its first and last 10,000 bytes, with a
+line saying how much was cut. People's, meeting, decision and handoff posts are never folded, nor
+is the last non-empty line of a folded step reply: they are shown after the summary, in board
+order, as `_line()` shows them, a step's line naming its step and who wrote it. A link, a ticket
+key (like ABC-123), a PR number (#123, or /pull/123 in a link) or a file path (a run with a `/`
+and a dot extension) that the folded posts or the old summary name, and the new summary does
+not, is added at its end in one "Also named in these posts:" line, in the order first seen, and
+saved that way. The block reads: a line saying it is a summary of the N oldest posts, the
+summary, "(kept as written from those posts)", the kept lines, then the newest posts in full. A
+call that fails or times out is one line in the run log; the prompt gets `render()` of all
+posts, the newest that fit with the cut note, and the next read tries again. A summary too long
+for the room the parts kept as written leave is cut in its middle (`_cut`). Its start and its end
+stay, with a "(part of the summary cut here)" line between them, so the end of its "Also named"
+line stays too. Each end stops at a space on its line within 2,000 characters of the cut, so a
+link, key or path there is not cut in two. It is saved that way, so the next read can use it
+again. A saved one the newer posts outgrew, with nothing new to fold, is cut the same way when
+shown. If the parts kept as written leave no room even for that line, no summary is made, since
+it could not be shown, and the newest lines that fit are shown with the cut note, so the limit
+always holds.
+
 A task's numbers (`taskstats.py`) are measured by code, never guessed by an agent: total time,
 time waiting on a person, time per step and time to the first PR link posted, from the times
 the orchestrator writes in `runs/progress.jsonl` (marked `from: orchestrator`; a line an agent
 writes with `ai-fact progress` counts for nothing) and on the board, and the review rounds the
-orchestrator counted, added up over every run of the task (a re-run after a gate restarts the
-loop, not the count). A task's life starts after the ticket's last finished run, so a second
-task on the same ticket starts fresh. When a task finishes, its numbers are saved once, one row
-each, in table `task_stats` of `index.db`. The meeting hears the step replies as before, plus
-this task's other posts (not an earlier task's on the same ticket) and the numbers next to the
-factory's typical ones: each number's median over its last 20 finished tasks.
+orchestrator counted, added up over every run of the task (a re-run that resumes from the
+cursor carries its count on; one that starts over adds its own). A task's life starts after the
+ticket's last finished run, so a second task on the same ticket starts fresh. When a task
+finishes, its numbers are saved once, one row each, in table `task_stats` of `index.db`. The
+meeting's agents and its note-taker read the board as a step does (an earlier task's posts on
+the same ticket included), and the numbers next to the factory's typical ones: each number's
+median over its last 20 finished tasks. The note-taker also gets the end of each step's reply
+(its last 300 characters).
 `GET /api/board?slug=&key=` gives the posts, the numbers so far and the typical numbers; the
 task pop-up does not show them yet.
 

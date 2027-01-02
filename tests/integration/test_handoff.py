@@ -21,8 +21,10 @@ import pytest
 from ai_fact import board, orchestrator, paths, playbooks, runner
 from ai_fact.services import runs
 from tests.conftest import Sandbox
+from tests.fakes.fake_claude import BOARD_SUMMARY
 from tests.integration.helpers import ai_fact
 
+ROOT = Path(__file__).resolve().parents[2]
 Step = dict[str, Any]
 DEV: Step = {"who": "a1", "name": "dev", "do": "fix"}
 REV: Step = {"who": "a2", "name": "rev", "do": "review"}
@@ -186,7 +188,7 @@ def test_a_move_copies_the_whole_board_to_the_next_factory_and_starts_its_run(
 ) -> None:
     install(sandbox)
     monkeypatch.setenv("FAKE_DECISION", MOVE)
-    team.replies["dev"] = "d" * 3990 + " so: fixed"  # the longest a step's reply is kept: the copy keeps all of it
+    team.replies["dev"] = "d" * 9990 + " so: fixed"  # a long reply: the board and the copy keep all of it
     board.post("fix", "PROJ-8", "person", "check the replica first", kind="person")
     board.post("fix", "PROJ-8", "dev", "triaged: a null check", kind="step", came_from="Triage")  # moved here before
     assert run() == 0
@@ -201,7 +203,7 @@ def test_a_move_copies_the_whole_board_to_the_next_factory_and_starts_its_run(
         "Moved here from Fix: the fix needs a review. What it posted follows.",
     )
     assert [(c["who"], c["kind"], c["text"]) for c in copies] == [(p["who"], p["kind"], p["text"]) for p in mine]
-    assert len(copies[2]["text"]) == board.POST_MAX, "a step's reply, whole"
+    assert copies[2]["text"] == team.replies["dev"], "a step's reply, whole"
     assert [c["from"] for c in copies] == ["Fix", "Triage", "Fix", "Fix", "Fix", "Fix"], "where each was written"
     assert [c["step"] for c in copies] == [None] * 6, "the next factory would name a step number after its own plan"
     assert starts.calls == [("review", "PROJ-8")]
@@ -302,6 +304,36 @@ def test_the_decider_hears_the_workflow_the_whole_board_and_the_candidates(
             "why": {"type": "string"},
         },
     }
+
+
+def test_a_step_the_meeting_and_the_decider_read_the_same_board_text(
+    sandbox: Sandbox, starts: Starts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the limit, so one summary stands in for the oldest posts: each reader gets the text board.prompt_text
+    gives, and the meeting and the decider see it with only the posts added since."""
+    install(sandbox, steps=(DEV,))
+    for k in range(1, 31):  # an earlier task's replies on the ticket's board: 90,000 bytes as a prompt shows them
+        board.post("fix", "PROJ-8", "dev", f"{k:03d} " + "x" * 2970 + f"\nso: step {k:03d} done", step=1, kind="step")
+    texts: list[str] = []
+    real = board.prompt_text
+    monkeypatch.setattr(board, "prompt_text", lambda *a: texts.append(real(*a)) or texts[-1])
+    asked: list[tuple[bool, str]] = []
+    monkeypatch.setattr(
+        orchestrator, "ask", lambda step, prompt, meeting=False: asked.append((meeting, prompt)) or "ok"
+    )
+    assert run() == 0
+    step, meeting, decider = texts
+    assert step.startswith("(a summary of the 21 oldest posts, made by Claude: the whole board is in the factory view)")
+    assert meeting == f"{step}\n[dev] ok"
+    assert decider.startswith(f"{meeting}\n[meeting] ")
+    [(_, dev)] = [(m, p) for m, p in asked if not m]
+    assert f"Context handed to you so far:\n{step}\n\nYour step: fix\n" in dev
+    assert all(f"what the team posted):\n{meeting}\n\nThis task's numbers:" in p for m, p in asked if m)
+    [notes] = [c["stdin"] for c in sandbox.claude_calls() if "changes" in (schema_of(c).get("required") or [])]
+    assert f"What the team posted on the board:\n{meeting}\n\n" in notes
+    [call] = decider_calls(sandbox)
+    assert f"the team meeting's outcome):\n{decider}\n\nThe task can end here" in call["stdin"]
+    assert len([c for c in sandbox.claude_calls() if any(a.startswith(BOARD_SUMMARY) for a in c["argv"])]) == 1
 
 
 def test_a_factory_that_is_not_installed_is_not_offered(sandbox: Sandbox, team: Team, starts: Starts) -> None:
@@ -409,8 +441,9 @@ SHIP_IT: Step = {"who": "a3", "name": "shipper", "do": "write to prod now"}
 def test_a_move_into_a_factory_whose_task_waits_for_a_person_does_not_happen(
     sandbox: Sandbox, team: Team, starts: Starts, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """A run started there would carry on from its resume cursor, past the person's step (or start over past a
-    gate): the task is done here, nothing is copied, and the cursor is left for the person's continue."""
+    """A run started there would carry on from its resume cursor, past the person's step (or at the gate's step,
+    as if the person had acted): the task is done here, nothing is copied, and the cursor is left for the person's
+    continue."""
     install(sandbox)
     steps = {"at a person's step": [REV, ASK, SHIP_IT], "at its last step, a person's": [REV, ASK]}.get(how, [REV])
     sandbox.spec("review", {"id": "wf-rev", "name": "Review", "steps": steps})
@@ -422,15 +455,14 @@ def test_a_move_into_a_factory_whose_task_waits_for_a_person_does_not_happen(
             team.replies["rev"] = "NEEDS YOU: a prod write"
         assert run("review") == 1, "the ticket's task in review stopped for a person"
         team.replies.clear()
-    cursor = paths.run_state("review", "PROJ-8").read_text() if paths.run_state("review", "PROJ-8").exists() else None
-    assert (cursor is None) is (how == "at a gate"), "a gate leaves no cursor: its re-run starts over"
+    cursor = paths.run_state("review", "PROJ-8").read_text()
+    assert json.loads(cursor)["i"] == {"at a gate": 0, "killed in its meeting": 1}.get(how, 2), "where it goes on"
     theirs = board.read("review", "PROJ-8")
     monkeypatch.setenv("FAKE_DECISION", MOVE)
     assert run() == 0
     assert decisions()[-1] == "Done: PROJ-8 is waiting for a person in Review: continue it there first."
     assert board.read("review", "PROJ-8") == theirs, "nothing copied onto its board"
-    if cursor is not None:
-        assert paths.run_state("review", "PROJ-8").read_text() == cursor
+    assert paths.run_state("review", "PROJ-8").read_text() == cursor
     assert_done_here(starts)
 
 
@@ -684,6 +716,31 @@ def test_a_run_resumed_after_a_persons_step_decides_at_its_real_end(
     assert runs_lines()[-1]["status"] == "moved"
 
 
+def test_a_task_stopped_while_it_decides_starts_over_at_step_1_as_the_readme_says(
+    sandbox: Sandbox, team: Team, starts: Starts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task that ends deletes its cursor once its meeting is over, before the decision: a stop while the decider
+    answers leaves none, so the re-run does every step again. The README must not promise more than that."""
+    install(sandbox)
+    monkeypatch.setenv("FAKE_DECISION", MOVE)
+    decide = orchestrator.decide
+
+    def stopped(*_: Any) -> Any:
+        raise KeyboardInterrupt  # a kill, or the page's Stop, while the decider's call runs
+
+    monkeypatch.setattr(orchestrator, "decide", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        orchestrator.main(["fix", "PROJ-8"])
+    assert not paths.run_state("fix", "PROJ-8").exists()
+    monkeypatch.setattr(orchestrator, "decide", decide)
+    assert run() == 0
+    assert [p["who"] for p in board.read("fix", "PROJ-8") if p["kind"] == "step"] == ["dev", "rev", "dev", "rev"]
+    assert starts.calls == [("review", "PROJ-8")]
+    readme = " ".join((ROOT / "README.md").read_text().split())
+    assert "A task that is stopped or killed part way starts again at the step it was on" not in readme
+    assert "a task stopped while it decides where to go next starts over at step 1" in readme
+
+
 # ---------- the boards ----------
 
 
@@ -725,7 +782,7 @@ def test_a_second_move_from_one_factory_copies_only_the_second_tasks_posts(
     assert there[second + 1]["text"] == "fixed it again"
 
 
-def test_a_ticket_that_comes_back_is_a_new_task_with_its_own_board_and_numbers(
+def test_a_ticket_that_comes_back_is_a_new_task_with_its_own_numbers_that_reads_the_whole_board(
     sandbox: Sandbox, team: Team, starts: Starts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install(sandbox)
@@ -736,7 +793,7 @@ def test_a_ticket_that_comes_back_is_a_new_task_with_its_own_board_and_numbers(
     assert run() == 0, "back in fix: a new task"
     assert len(starts_of_saved_tasks()) == 2, "each task's numbers, saved once"
     second = decider_calls(sandbox)[1]["stdin"]
-    assert "Move to Review" not in second, "the first task's posts are not this task's"
+    assert "\n[decision] Move to Review: the fix needs a review.\n" in second, "the decider reads what a step reads"
 
 
 def test_a_real_move_starts_the_next_factorys_run_which_sees_everything(

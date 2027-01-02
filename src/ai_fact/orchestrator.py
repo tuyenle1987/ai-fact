@@ -106,12 +106,13 @@ def agent_free(agent: str, slug: str, key: str, n: int, status: str = "running")
 
 def _claude(step: Step, prompt: str, sid: str, create: bool, fork: bool = False) -> tuple[int, str]:
     """Create (--session-id) the agent's session the first time, else --resume it. fork: resume a copy
-    that is never saved, so the agent's own session stays as it was."""
+    that is never saved, so the agent's own session stays as it was. Its persona goes on every turn, as the file
+    is now."""
     persona = None
     af = step.get("agentFile")
-    if create and af:
-        p = Path(os.path.expanduser(af))
-        if p.exists():
+    p = Path(os.path.expanduser(af)) if af else None
+    if p and paths.exists(p):
+        with contextlib.suppress(OSError):  # one it cannot read, such as a folder of that name, is no persona either
             persona = p.read_text()
     return claude.agent_turn(
         prompt=prompt,
@@ -122,15 +123,25 @@ def _claude(step: Step, prompt: str, sid: str, create: bool, fork: bool = False)
         create=create,
         persona=persona,
         fork=fork,
+        version=claude.agent_version(),
         timeout=step.get("timeout", 1800),
     )
 
 
-def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post: str = "", slug: str = "") -> str:
+def run_step(
+    step: Step,
+    key: str,
+    context: str,
+    rules: Sequence[str] = (),
+    post: str = "",
+    slug: str = "",
+    looped: bool = False,
+) -> str:
     """One agent = one PERSISTENT, GLOBAL claude session (resumed every time it acts, across tasks), warm-started
     with its recent memory, the rules a person approved from this workflow's meetings, and the library's playbooks
     that fit its step, but for `slug`, the workflow's own. Falls back to a fresh session if a resume fails. `post`
-    is the command that posts to its task's board as this step: the one board command it may run."""
+    is the command that posts to its task's board as this step: the one board command it may run. looped: the step
+    is in the workflow's review loop, and is told how the loop ends."""
     agent = step.get("name") or "agent"
     pre = ""
     with contextlib.suppress(Exception):
@@ -163,6 +174,7 @@ def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post
             if post
             else ""
         )
+        + (LOOP_LINE if looped else "")
         + "Do it, then end with a one-line summary for the next agent. If you hit a gate "
         "(billing or payments, a P1 incident, a design change, any prod write, or anything you're unsure of), "
         "STOP and reply starting with 'NEEDS YOU:'."
@@ -173,6 +185,20 @@ def run_step(step: Step, key: str, context: str, rules: Sequence[str] = (), post
     if extra:  # a copy: the run spec's step is reused by every round of a loop
         step = {**step, "tools": [*(step.get("tools") or []), *extra]}
     return ask(step, prompt)
+
+
+LOOP_LINE = (
+    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD: write "
+    "that line only when your step is a review that found nothing that must change.\n"
+)
+
+
+def _looks_good(reply: str) -> bool:
+    """Whether a reply ends the review loop: its last non-empty line is LOOKS GOOD in any case, once Markdown marks,
+    the spaces around it and one trailing . or ! are gone. One quoted, in the middle or in "not LOOKS GOOD" is not."""
+    last = next((ln for ln in reversed(reply.splitlines()) if ln.strip()), "")
+    bare = re.sub(r"[*_`#>]", "", last).strip()
+    return re.sub(r"[.!]$", "", bare).strip().upper() == "LOOKS GOOD"
 
 
 def ask(step: Step, prompt: str, meeting: bool = False) -> str:
@@ -229,8 +255,8 @@ def side_question(agent: str, q: str, chat: str = "") -> str | None:
 
 MEETING = (
     "Team meeting: the {slug} run on {key} has finished its agent steps, and its agents ({names}) meet in the square.\n\n"
-    "What each step did (the end of its reply):\n{run}\n\n"
-    "What the team posted on the board:\n{board}\n\nThis task's numbers:\n{numbers}\n\n"
+    "The task's board, oldest first (each step's reply and what the team posted):\n{board}\n\n"
+    "This task's numbers:\n{numbers}\n\n"
     "What the others said:\n{heard}\n\n"
     "Say what this run taught you that should change how the team works next time: at most 3 short "
     "bullets, each a concrete rule this run backs up. Then up to 2 facts worth keeping for later tasks "
@@ -248,19 +274,29 @@ def _quiet(t: str) -> bool:
     return re.sub(r"^[\s'\"*`_•-]+", "", t).lower().startswith("nothing new")
 
 
-def meeting(steps: Sequence[Step], slug: str, key: str, hist: Sequence[Sequence[Any]], rounds: int = 0) -> None:
+def meeting(
+    steps: Sequence[Step],
+    slug: str,
+    key: str,
+    hist: Sequence[Sequence[Any]],
+    rounds: int = 0,
+    lost: Sequence[Mapping[str, Any]] = (),
+) -> None:
     """Once a run's agents are done, they meet in the square: each says what the run taught it, hearing the ones
     before it, then each answers everyone once. A note-taker turns that into playbook changes that wait in
     Playbooks for a person, and facts kept at once: nothing is written to a playbook here, and nothing said stays
-    in an agent's session. The outcome goes on the task's board."""
+    in an agent's session. All of them read the board as a step does, lost (replies it could not take) last. The
+    outcome goes on the task's board."""
     agents = list(dict.fromkeys(s["name"] for s in steps if s.get("who") != "human" and s.get("name")))
     if not agents:
         return
     n, said = len(steps) + 1, list[list[str]]()
     run = "\n".join(f"step {k} [{w}]: {o[-300:]}" for k, w, o in hist) or "(no step output)"  # its end: the summary
-    posted, numbers = "(nothing posted)", "(not measured)"
-    with keep_going("read the board"):  # this task's posts; step replies are in the step record already
-        posted = board.render([p for p in taskstats.posts(slug, key) if p.get("kind") != "step"]) or posted
+    # if the board cannot be read, the replies this run holds, as the board would show them
+    posted = board.render([board.entry(w, o, step=k, kind="step") for k, w, o in hist]) or "(nothing posted)"
+    numbers = "(not measured)"
+    with keep_going("read the board"):
+        posted = board.prompt_text(slug, key, lost) or "(nothing posted)"
     with keep_going("measure this task"):
         numbers = taskstats.describe(taskstats.measure(slug, key, rounds, until=now()), taskstats.typical(slug))
     print("\n=== team meeting in the square ===", flush=True)
@@ -274,7 +310,6 @@ def meeting(steps: Sequence[Step], slug: str, key: str, hist: Sequence[Sequence[
                 slug=slug,
                 key=key or "(no ticket)",
                 names=", ".join(agents),
-                run=run,
                 heard=heard,
                 board=posted,
                 numbers=numbers,
@@ -302,10 +337,17 @@ def meeting(steps: Sequence[Step], slug: str, key: str, hist: Sequence[Sequence[
         board.post(slug, key, "meeting", outcome, kind="meeting")
 
 
-def hold_meeting(steps: Sequence[Step], slug: str, key: str, hist: Sequence[Sequence[Any]], rounds: int = 0) -> None:
+def hold_meeting(
+    steps: Sequence[Step],
+    slug: str,
+    key: str,
+    hist: Sequence[Sequence[Any]],
+    rounds: int = 0,
+    lost: Sequence[Mapping[str, Any]] = (),
+) -> None:
     """Once per run, when its agents are done. A meeting that breaks must not fail the run."""
     try:
-        meeting(steps, slug, key, hist, rounds)
+        meeting(steps, slug, key, hist, rounds, lost)
     except Exception as e:
         print(f"(the team meeting stopped: {e})", flush=True)
 
@@ -362,7 +404,7 @@ def capped(key: str) -> str | None:
 
 def waiting(slug: str, key: str) -> bool:
     """Whether the ticket's task in slug waits for a person: its last run stopped at a person's step or a gate, or
-    left a resume cursor. A run started there now would carry on from that cursor, past the person's step."""
+    left a resume cursor (a run killed part way leaves one too). A run started there now would carry on from it."""
     if paths.run_state(slug, key).exists():
         return True
     last = [r for r in _runs() if r.get("slug") == slug and r.get("key") == key][-1:]
@@ -392,14 +434,12 @@ def candidates(spec: Mapping[str, Any], slug: str) -> list[dict[str, str]]:
     return out
 
 
-def decision_prompt(
-    spec: Mapping[str, Any], slug: str, key: str, posts: Sequence[Mapping[str, Any]], cands: Sequence[Pick]
-) -> str:
+def decision_prompt(spec: Mapping[str, Any], slug: str, key: str, board_text: str, cands: Sequence[Pick]) -> str:
     return DECIDER.format(
         name=str(spec.get("name") or slug),
         key=key or "(no ticket)",
         desc=str(spec.get("desc") or "(not described)"),
-        board=board.render(posts) or "(nothing posted)",
+        board=board_text or "(nothing posted)",
         candidates="\n".join(f"- {c['id']}: {c['name']}: {c['desc'] or '(not described)'}" for c in cands),
     )
 
@@ -432,12 +472,13 @@ def read_decision(res: Any, cands: Sequence[Pick]) -> tuple[Pick | None, str]:
 
 
 def decide(
-    spec: Mapping[str, Any], slug: str, key: str, posts: Sequence[Mapping[str, Any]], cands: Sequence[Pick]
+    spec: Mapping[str, Any], slug: str, key: str, board_text: str, cands: Sequence[Pick]
 ) -> tuple[Pick | None, str]:
-    """One claude call with no tools: done here, or the candidate to move to, and why."""
+    """One claude call with no tools, on the board as a step reads it: done here, or the candidate to move to,
+    and why."""
     try:
         res = playbooks.claude(
-            decision_prompt(spec, slug, key, posts, cands),
+            decision_prompt(spec, slug, key, board_text, cands),
             system=playbooks.ONLY_JSON,
             schema=decision_schema(cands),
             tag="decider",
@@ -511,9 +552,12 @@ def move(pick: Pick, why: str, name: str, slug: str, key: str, note: Callable[[s
     return None
 
 
-def hand_on(spec: Mapping[str, Any], slug: str, key: str) -> dict[str, Any] | None:
+def hand_on(
+    spec: Mapping[str, Any], slug: str, key: str, lost: Sequence[Mapping[str, Any]] = ()
+) -> dict[str, Any] | None:
     """A task's real end, after its meeting: None when it is done here, else where it moved ({id, slug, name, why,
-    at}), with its runs.jsonl line written. A move that cannot happen leaves the task done, and its board says why."""
+    at}), with its runs.jsonl line written. A move that cannot happen leaves the task done, and its board says why.
+    lost: the replies the board could not take, which the decider reads after it."""
     cands = candidates(spec, slug)
     if not cands:
         return None  # nowhere to move: done, and no decision to make
@@ -526,7 +570,7 @@ def hand_on(spec: Mapping[str, Any], slug: str, key: str) -> dict[str, Any] | No
     if cap:  # no claude call at the cap
         note(cap)
         return None
-    pick, why = decide(spec, slug, key, taskstats.posts(slug, key), cands)
+    pick, why = decide(spec, slug, key, board.prompt_text(slug, key, lost), cands)
     if pick is None:
         note(f"Done: {why}")
         return None
@@ -558,7 +602,8 @@ def main(argv: list[str] | None = None) -> NoReturn:
     except Exception:
         rules = []
 
-    # resume cursor: if a previous run stopped at a human step, pick up after it
+    # resume cursor: where the last run left off (past a person's step, at a gate's step, or after the last step it
+    # finished). Resuming keeps it: the next save replaces it, so a run killed before then resumes here again
     state_file = paths.run_state(slug, key)
     i, rounds, status, met = 0, 0, "done", False
     outs: dict[int, tuple[Any, ...]] = {}
@@ -585,14 +630,17 @@ def main(argv: list[str] | None = None) -> NoReturn:
             print(f"(resuming {slug} {key} at step {i + 1})")
         except Exception:
             pass
-        with contextlib.suppress(Exception):
-            state_file.unlink()
 
     def save(at: int, met: bool) -> None:  # the cursor a re-run starts from
+        tmp = state_file.with_name(f".{state_file.name}.{os.getpid()}.tmp")
         with contextlib.suppress(Exception):
-            outs_json = {str(k): list(v) for k, v in outs.items()}
-            cursor = {"i": at, "rounds": rounds, "met": met, "hist": hist, "outs": outs_json, "id": spec.get("id")}
-            state_file.write_text(json.dumps(cursor))
+            try:
+                outs_json = {str(k): list(v) for k, v in outs.items()}
+                cursor = {"i": at, "rounds": rounds, "met": met, "hist": hist, "outs": outs_json, "id": spec.get("id")}
+                tmp.write_text(json.dumps(cursor))
+                os.replace(tmp, state_file)  # whole or not at all: a run killed mid-write keeps the cursor before it
+            finally:
+                tmp.unlink(missing_ok=True)
 
     while i < len(steps):
         step = steps[i]
@@ -604,7 +652,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
             status = "needs-you"
             if not met and all(s.get("who") == "human" for s in steps[i:]):  # only people's steps are left: meet now
                 save(i, False)  # killed mid-meeting? the re-run meets again, then stops here
-                hold_meeting(steps, slug, key, hist, rounds)
+                hold_meeting(steps, slug, key, hist, rounds, lost)
                 met = True
             save(i + 1, met)  # re-running continues AFTER you do the human step
             print(f"\nNEEDS YOU at step {n}: {step.get('do')}  (do it, then re-run: ai-fact run {slug} {key})")
@@ -612,13 +660,15 @@ def main(argv: list[str] | None = None) -> NoReturn:
             break
 
         remember(who, f"[{slug} {key}] step {n}: {step.get('do')}", "input", slug, key)
+        looped = bool(lf and lt and lf <= n <= lt)
         with agent_free(step.get("name") or "agent", slug, key, n):  # same name run_step keys the session by
             # if the board cannot be read, the replies this run holds, as the board would show them
             context = board.render([board.entry(w, o, step=k, kind="step") for k, w, o in hist])
             with keep_going("read the board"):  # read once the agent is free: a person may have posted meanwhile
-                context = board.render([*board.read(slug, key), *lost])
+                context = board.prompt_text(slug, key, lost)
+            post = board.post_command(slug, key, n)
             # cleaned once, here: the reply also reaches the agent's memory and the meeting's prompts
-            out = board.clean(run_step(step, key, context, rules, post=board.post_command(slug, key, n), slug=slug))
+            out = board.clean(run_step(step, key, context, rules, post=post, slug=slug, looped=looped))
         outs[n] = (who, out)
         hist.append((n, who, out))  # every round of a loop, for the meeting
         lost.append(board.entry(who, out, step=n, kind="step"))
@@ -630,27 +680,32 @@ def main(argv: list[str] | None = None) -> NoReturn:
 
         if re.search(r"(?i)\bneeds you\b", out):  # a gate; "needs your review" isn't one
             status = "needs-you"
+            save(i, met)  # Continue on the page does this step again, once the person has acted
             progress(slug, key, n, who, "needs-you", rounds=rounds)
             print(f"stopped: {who} raised a gate.")
             break
 
-        if lf and lt and n == lt:
+        nxt = i + 1
+        if lf and lt and lf <= n <= lt and _looks_good(out):  # a clean reply ends the round: the rest is skipped
             rounds += 1
-            looks_good = any("LOOKS GOOD" in (outs.get(j, ("", ""))[1]).upper() for j in range(lf, lt + 1))
-            if (not looks_good) and rounds < maxr:
+            nxt = lt
+            print(f"(loop round {rounds}: clean at step {n}, on to step {lt + 1})")
+        elif lf and lt and n == lt:
+            rounds += 1
+            if rounds < maxr:
                 print(f"(loop round {rounds}: not clean yet, back to step {lf})")
-                i = lf - 1
-                continue
-        i += 1
+                nxt = lf - 1
+        save(nxt, met)  # killed in the next step? the re-run starts it again
+        i = nxt
 
     if status == "done" and not met:
         save(len(steps), False)  # killed mid-meeting? the re-run holds only the meeting
-        hold_meeting(steps, slug, key, hist, rounds)
-        state_file.unlink(missing_ok=True)
+        hold_meeting(steps, slug, key, hist, rounds, lost)
     moved = None
     if status == "done":  # its real end, after the meeting: done here, or on to the next factory
+        state_file.unlink(missing_ok=True)
         try:
-            moved = hand_on(spec, slug, key)
+            moved = hand_on(spec, slug, key, lost)
         except Exception as e:  # a decision that breaks leaves the task done
             print(f"(the decision stopped: {e})", flush=True)
     final = "moved" if moved else status

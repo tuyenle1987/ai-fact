@@ -1,7 +1,7 @@
 """A task's board in a run: each step gets the board and the one command that posts to it as its own step, the
 orchestrator posts each step's reply, and a person's post reaches the next agent. A finished task saves its
-numbers once; the meeting hears the board's own posts and the numbers. Agents answer in-process; the note-taker
-is the fake claude."""
+numbers once; the meeting hears the board as a step reads it, and the numbers. Agents answer in-process; the
+note-taker is the fake claude."""
 
 import contextlib
 import datetime
@@ -82,11 +82,11 @@ def saved(key: str = "PROJ-8") -> list[tuple[str, float, str]]:
 # ---------- steps hand over the board ----------
 
 
-def test_the_next_step_sees_the_end_of_a_long_reply(sandbox: Sandbox, team: Team) -> None:
+def test_the_next_step_sees_a_long_reply_whole(sandbox: Sandbox, team: Team) -> None:
     sandbox.spec("w", {"steps": [DEV, REV]})
-    team.replies["dev"] = "x" * 500 + " so: fixed it"
+    team.replies["dev"] = "x" * 10000 + " so: fixed it"
     assert run() == 0
-    assert " so: fixed it" in team.prompt("rev"), "the end of a reply, where its summary is, reaches the next agent"
+    assert "\n[dev] " + "x" * 10000 + " so: fixed it\n" in team.prompt("rev")
 
 
 LINUX_ARG_MAX = 131072  # bytes in one argument, its closing NUL included (MAX_ARG_STRLEN); claude gets the prompt so
@@ -126,7 +126,7 @@ def test_a_hand_made_line_no_argument_can_carry_does_not_break_a_run(sandbox: Sa
     f.write_text(json.dumps(line | {"text": "merged\x00 \ud83d as #12"}) + "\n")  # as a hand edit or an old copy
     assert run() == 0
     assert run() == 0, "a later run of the ticket"
-    agent_turns = [c for c in sandbox.claude_calls() if "--json-schema" not in c["argv"]]
+    agent_turns = [c for c in sandbox.claude_calls() if c["argv"] != ["--version"] and "--json-schema" not in c["argv"]]
     assert len(agent_turns) == 2 * (2 + 4), "two steps and four meeting turns a run"
     assert "[person] merged\ufffd \ufffd as #12" in agent_turns[0]["argv"][-1]
 
@@ -220,7 +220,7 @@ def test_a_board_that_cannot_be_read_does_not_stop_the_run(
     sandbox.spec("w", {"steps": [DEV, REV, dict(DEV, name="dev2")]})
     team.replies["dev"] = "x" * 5000 + " so: fixed it"
     assert run() == 0
-    kept = "x" * (board.POST_MAX - len(" so: fixed it")) + " so: fixed it"  # cut as the board would have kept it
+    kept = team.replies["dev"]  # whole, as the board would have kept it
     assert f"Context handed to you so far:\n[dev] {kept}\n[rev] rev did it\n" in team.prompt("dev2")
     assert "(could not read the board: " in capsys.readouterr().out
 
@@ -228,15 +228,25 @@ def test_a_board_that_cannot_be_read_does_not_stop_the_run(
 # ---------- the numbers and the meeting ----------
 
 
-def test_the_meeting_hears_the_boards_own_posts_and_the_numbers(sandbox: Sandbox, team: Team) -> None:
+BOARD = "The task's board, oldest first (each step's reply and what the team posted):\n"
+
+
+def heard(meeting: str) -> str:
+    """The board a meeting turn heard."""
+    return meeting.split(BOARD, 1)[1].split("\n\nThis task's numbers:\n", 1)[0]
+
+
+def test_the_meeting_hears_the_board_as_a_step_reads_it_and_the_numbers(sandbox: Sandbox, team: Team) -> None:
     sandbox.spec("w", {"steps": [DEV, REV]})
     board.post("w", "PROJ-8", "person", "check the replica first", kind="person")
     team.replies["dev"] = "opened https://github.com/o/r/pull/12"
     assert run() == 0
     first = team.meetings[0]
-    posted = first.split("What the team posted on the board:\n", 1)[1].split("\n\nThis task's numbers:\n", 1)[0]
-    assert posted == "[person] check the replica first", "a step's reply stays in the step record only"
-    assert "step 1 [dev]: opened https://github.com/o/r/pull/12" in first, "the step record"
+    assert heard(first) == (
+        "[person] check the replica first\n[dev] opened https://github.com/o/r/pull/12\n[rev] rev did it"
+    )
+    assert heard(first) == board.prompt_text("w", "PROJ-8").rsplit("\n[meeting] ", 1)[0], "the meeting's own aside"
+    assert "What each step did" not in first, "each reply is on the board, whole"
     assert "\n- time to PR: " in first
 
 
@@ -303,10 +313,10 @@ def test_the_page_sees_the_review_rounds_the_run_counted(sandbox: Sandbox, team:
     assert {name: value for name, value, _ in saved()}["review_rounds"] == 3
 
 
-def test_review_rounds_count_every_run_when_a_gate_restarts_the_loop(
+def test_review_rounds_go_on_counting_when_a_rerun_resumes_at_the_gate(
     sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    replies = {"dev": ["dev 1", "dev 2", "dev 3"], "rev": ["not clean", "NEEDS YOU: a prod write", "LOOKS GOOD"]}
+    replies = {"dev": ["dev 1", "dev 2"], "rev": ["not clean", "NEEDS YOU: a prod write", "LOOKS GOOD"]}
 
     def ask(step: Step, prompt: str, meeting: bool = False) -> str:
         return "nothing new" if meeting else replies[step["name"]].pop(0)
@@ -314,9 +324,9 @@ def test_review_rounds_count_every_run_when_a_gate_restarts_the_loop(
     monkeypatch.setattr(orchestrator, "ask", ask)
     sandbox.spec("w", {"steps": [DEV, REV], "loop": {"from": 1, "to": 2, "max": 3}})
     assert run() == 1, "the reviewer's gate in round 2"
-    assert run() == 0, "the re-run starts from the top"
+    assert run() == 0, "the re-run does the reviewer's step again"
     assert replies == {"dev": [], "rev": []}
-    assert {name: value for name, value, _ in saved()}["review_rounds"] == 2, "round 1 of each run"
+    assert {name: value for name, value, _ in saved()}["review_rounds"] == 2, "round 1, then round 2 across the gate"
     assert "\n- review rounds: 2\n" in board.read("w", "PROJ-8")[-1]["text"], "the meeting heard the same number"
 
 
@@ -348,15 +358,14 @@ def test_a_note_taker_that_cannot_start_leaves_the_meetings_outcome(
     assert last["text"].endswith("\nFacts saved: none\nPlaybook changes waiting for your OK: 0"), last["text"]
 
 
-def test_a_later_task_on_the_ticket_meets_without_the_earlier_tasks_posts(sandbox: Sandbox, team: Team) -> None:
+def test_a_later_task_on_the_ticket_meets_hearing_the_whole_board(sandbox: Sandbox, team: Team) -> None:
     sandbox.spec("w", {"steps": [DEV, REV]})
     board.post("w", "PROJ-8", "person", "check the replica first", kind="person")
     assert run() == 0
     assert run() == 0  # the same ticket again: a new task
-    first_rounds = [m for m in team.meetings if "What the team posted on the board:\n" in m]
-    heard = [m.split("on the board:\n", 1)[1].split("\n\nThis task's numbers:\n", 1)[0] for m in first_rounds]
-    assert heard[0] == "[person] check the replica first"
-    assert heard[-1] == "(nothing posted)", "the first task's posts, and its outcome, are not this task's"
+    later = heard([m for m in team.meetings if BOARD in m][-1])
+    assert later.startswith("[person] check the replica first\n[dev] dev did it\n[rev] rev did it\n[meeting] ")
+    assert later.endswith("\n[dev] dev did it\n[rev] rev did it"), "what a step of it reads"
 
 
 def test_the_note_taker_hears_the_board_and_the_numbers(sandbox: Sandbox, team: Team) -> None:

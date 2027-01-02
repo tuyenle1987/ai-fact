@@ -200,7 +200,7 @@ A question you send there asks the agent itself, the way Claude Code's `/btw` do
 a copy of its Claude Code session, as it stands when you ask, answers with no tools. The
 copy is never saved, and a step the agent is running is not interrupted or waited for. An
 agent with no session yet, or whose copy fails or times out, answers from its memory
-instead; the chat says which one answered.
+instead, also with no tools and nothing saved as a session; the chat says which one answered.
 
 Each agent keeps its own chat, in `logs/chats/<agent>.jsonl` in the data dir, and shows it again
 when you click it. Each question goes with up to its last 10 messages, so a follow-up like "and the
@@ -314,6 +314,22 @@ to the next, loops the review→fix range up to the cap, and **stops at a human 
 gate** (any step reply starting `NEEDS YOU:`). Playbooks stay single-session in
 the runner.
 
+An agent's persona goes with every turn of its session, so a persona you edit on the page
+reaches its next step.
+
+A review loop ends when a step in it ends its reply with a line that says only LOOKS GOOD.
+Case, Markdown marks and one . or ! at the end don't matter. The rest of that round is
+skipped, and the task goes on at the step after the loop. LOOKS GOOD anywhere else, such as
+in a quote or in "not LOOKS GOOD", does not end it. Each step in the loop is told this rule.
+With no such line by the loop's last step, the task goes back to the loop's first step, up
+to the cap.
+
+The task's place is saved after every step. A task that is stopped or killed part way
+through its steps starts again at the step it was on, with its loop count, and one stopped
+in its meeting holds the meeting again. Once the meeting is over the place is cleared, so
+a task stopped while it decides where to go next starts over at step 1. A gate saves its
+own step, so continuing the task runs that step again once you have acted.
+
 Each step's prompt also names up to 5 playbooks from the library that fit the step, best
 first, one line each (name, folder, the start of its description), never the workflow's own,
 and tells the agent to read one with `ai-fact playbooks read <slug>` if it fits: a step's agent
@@ -346,12 +362,12 @@ The next building's board then gets a note saying where the task came from and w
 followed by a copy of every post (each marked with the workflow it came from), and the
 task runs there next on the same ticket. Main Hall → Tasks shows it as `moved → <name>`
 and adds the new task. A ticket moves at most 10 times a day; after that it is done. It
-does not move to a workflow where its task waits for you (at a person's step or a gate):
-the board says so, and you continue that task there first. Two workflows whose names make
-the same slug (two named "workflow", say) share one install: starting a task never lets one
-it can reach replace its own workflow's, a task moves to one of the two only while that one
-is installed, and a task waiting for you in one does not go on with the other's steps (run
-it from the page to continue it). Give them different names.
+does not move to a workflow where its task waits for you (at a person's step or a gate,
+or stopped part way): the board says so, and you continue that task there first. Two
+workflows whose names make the same slug (two named "workflow", say) share one install:
+starting a task never lets one it can reach replace its own workflow's, a task moves to one
+of the two only while that one is installed, and a task waiting for you in one does not go
+on with the other's steps (run it from the page to continue it). Give them different names.
 
 ## A task's board
 
@@ -360,13 +376,25 @@ Each task (one workflow on one ticket) has a **board** its agents and you share,
 post a finding or a must-fix list with `ai-fact board post <slug> <KEY> <step> "<text>"`,
 only to its own task and as its own step; you post through `POST /api/board`, say "merged
 as #12" after a human step. `-` as the key means no ticket: a key with no letter or digit
-is read that way by the board command, the orchestrator and the server. Every step's prompt
-carries the newest posts that fit in 60,000 bytes, since `claude` gets the prompt as one
-argument and Linux caps one argument at 128 KiB. A post holds up to 4,000 characters, and a
-step's reply keeps its end, so the next agent always sees the summary a reply ends with. A
-NUL, or text that is not valid UTF-8, is kept as U+FFFD, so no post can break a later prompt
-or the page. If the board cannot be read or written, the next step still gets the replies
-of the steps before it.
+is read that way by the board command, the orchestrator and the server. A post you write
+holds up to 4,000 characters; the board keeps every other post whole. A NUL, or text that
+is not valid UTF-8, is kept as U+FFFD, so no post can break a later prompt or the page. If
+the board cannot be read or written, the next step still gets the replies of the steps
+before it.
+
+Every step, the team meeting and the decision at a task's end read the same board text, of
+at most 60,000 bytes, since `claude` gets a prompt as one argument and Linux caps one
+argument at 128 KiB. A board that fits is shown whole. Past that, one Claude call with no
+tools sums up the oldest posts. The summary is saved next to the board
+(`<slug>__<KEY>.board.summary.json`) and used again until it and the newer posts no longer
+fit. It never stands in for your posts, the meeting's and the decision's notes, a handoff
+note, or the last line of a step's reply: those follow it as written, then the newest posts
+in full. A link, ticket key, PR number or file path the summary leaves out is added at its
+end. A summary too long for the room the rest of the prompt leaves is cut in its middle,
+with a line saying so, and saved that way. If the rest fills the limit on its own, no
+summary is made, since it could not be shown. If the call fails, the prompt gets the newest
+posts that fit, as before, and the next step tries again. `ai-fact board show <slug> <KEY>`
+prints the whole board.
 
 The task's **numbers** are measured by code, never guessed by an agent: total time, time
 to PR (the first PR link on the board), time waiting on you, review rounds, and time per

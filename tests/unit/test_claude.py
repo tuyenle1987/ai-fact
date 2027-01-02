@@ -38,7 +38,14 @@ def test_playbook_argv(bin_: str) -> None:
 
 def test_agent_argv_creates_a_session_with_its_persona(bin_: str) -> None:
     argv = claude.agent_argv(
-        prompt="hi", model="opus", effort="max", tools=["Read"], session_id="s1", create=True, persona="P"
+        prompt="hi",
+        model="opus",
+        effort="max",
+        tools=["Read"],
+        session_id="s1",
+        create=True,
+        persona="P",
+        version="2.1.0",
     )
     assert argv == [
         *[bin_, "-p", "--model", "opus", "--effort", "max"],
@@ -47,15 +54,33 @@ def test_agent_argv_creates_a_session_with_its_persona(bin_: str) -> None:
     ]
 
 
-def test_agent_argv_resumes_and_a_meeting_forks_without_saving(bin_: str) -> None:
+def test_agent_argv_resumes_and_a_meeting_forks_without_saving_both_with_the_persona(bin_: str) -> None:
     common = {"prompt": "hi", "model": "opus", "effort": "", "tools": [], "session_id": "s1", "create": False}
-    assert claude.agent_argv(**common) == [
+    assert claude.agent_argv(**common, version="2.1.0") == [
         *[bin_, "-p", "--model", "opus", "--restricted", "--tools", "Bash", "--permission-mode", "dontAsk"],
         *["--resume", "s1", "hi"],
     ]
-    forked = claude.agent_argv(**common, fork=True, persona="never on resume")
-    assert forked[-5:] == ["--resume", "s1", "--fork-session", "--no-session-persistence", "hi"]
-    assert "--append-system-prompt" not in forked
+    assert claude.agent_argv(**common, persona="P", version="2.1.0")[-5:] == [
+        *["--resume", "s1", "--append-system-prompt", "P", "hi"]
+    ]
+    forked = claude.agent_argv(**common, fork=True, persona="P", version="2.1.0")
+    assert forked[-7:] == [
+        *["--resume", "s1", "--fork-session", "--no-session-persistence", "--append-system-prompt", "P", "hi"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("version", "off"),
+    [("2.1.266", False), ("2.1.267", True), ("2.1.300", True), (None, True), ("next", True)],
+)
+@pytest.mark.parametrize(("create", "fork"), [(True, False), (False, False), (False, True)])
+def test_an_agents_turn_reads_its_persona_as_it_is_now_on_claude_code_2_1_267_or_newer(
+    version: str | None, off: bool, create: bool, fork: bool
+) -> None:
+    turn = {"prompt": "hi", "model": "opus", "effort": "", "tools": [], "session_id": "s1", "persona": "P"}
+    argv = claude.agent_argv(**turn, create=create, fork=fork, version=version)
+    snapshot = ["--system-prompt-snapshot", "off"] if off else []  # as text, 2.1.99 sorts after 2.1.267
+    assert argv[argv.index("--append-system-prompt") :] == ["--append-system-prompt", "P", *snapshot, "hi"]
 
 
 def test_a_side_question_asks_a_copy_of_the_session_that_has_no_tools_and_is_never_saved(bin_: str) -> None:
@@ -81,7 +106,10 @@ def test_job_argv(bin_: str) -> None:
 
 
 def test_reason_and_usage_argv(bin_: str) -> None:
-    assert claude.reason_argv("Q") == [bin_, "-p", "--model", "opus", "Q"]
+    assert claude.reason_argv("Q") == [
+        *[bin_, "-p", "--model", "opus", "--restricted", "--strict-mcp-config", "--tools", ""],
+        *["--no-session-persistence", "Q"],
+    ], "no tools, no MCP, and no session saved"
     assert claude.usage_argv() == [
         *[bin_, "-p", "--model", "haiku", "--restricted", "--strict-mcp-config", "--tools", ""],
         *["--no-session-persistence", "--system-prompt", "Reply with ok.", "--output-format", "json"],
@@ -159,7 +187,7 @@ def test_every_option_the_advisor_passes_is_known_to_the_claude_code_it_goes_to(
 
 def test_every_call_runs_in_the_data_dir_with_ai_fact_first_on_path(sandbox: Sandbox) -> None:
     assert not sandbox.data.exists()
-    claude.agent_turn(prompt="hi", model="opus", effort="medium", tools=[], session_id="s", create=True)
+    claude.agent_turn(prompt="hi", model="opus", effort="medium", tools=[], session_id="s", create=True, version=None)
     claude.reason("why?")
     claude.read_usage()
     p = claude.start_playbook(model="opus", tools=[], skill="S", prompt="p")
@@ -184,13 +212,21 @@ def test_every_call_runs_in_the_data_dir_with_ai_fact_first_on_path(sandbox: San
 
 
 def test_agent_turn_returns_the_reply_or_the_error(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
-    rc, out = claude.agent_turn(prompt="fix it", model="opus", effort="", tools=[], session_id="s9", create=True)
+    turn = {"model": "opus", "effort": "", "tools": [], "session_id": "s9", "version": "2.1.0"}
+    rc, out = claude.agent_turn(prompt="fix it", create=True, **turn)
     assert (rc, out) == (0, "fake reply (session s9) to: fix it\ndone. LOOKS GOOD")
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "fail")
-    assert claude.agent_turn(prompt="x", model="opus", effort="", tools=[], session_id="s9", create=False) == (
-        1,
-        "error: session gone",
-    )
+    assert claude.agent_turn(prompt="x", create=False, **turn) == (1, "error: session gone")
+
+
+def test_the_version_an_agents_turn_goes_by_is_asked_once_per_process(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.300 (Claude Code)")
+    assert claude.agent_version() == claude.agent_version() == "2.1.300"
+    assert [c["argv"] for c in sandbox.claude_calls()] == [["--version"]]
+    assert claude.installed_version() == "2.1.300", "the advisor asks each time"
+    assert len(sandbox.claude_calls()) == 2
 
 
 def test_a_side_question_returns_the_reply_and_never_the_error(monkeypatch: pytest.MonkeyPatch) -> None:

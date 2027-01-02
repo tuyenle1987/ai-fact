@@ -5,7 +5,8 @@ FAKE_CLAUDE_MODE picks how it behaves:
   (unset)  answer like Claude: a workflow step, meeting turn or question gets a short reply naming
            its session ("... done. LOOKS GOOD"); a job with --json-schema gets an answer fit to its
            schema (groups, cases, verdicts, proposals, the note-taker's changes and facts); a job without one
-           gets a SKILL.md or a plan; a watcher run streams events and a result; /usage gets meters.
+           gets a board's summary, a SKILL.md or a plan; a watcher run streams events, each naming its new
+           session, saves its turn to that session and ends with a result; /usage gets meters.
   echo     print each argument on its own line, to check the exact flags of a call
   fail     print "error: session gone" to stderr and exit 1
 FAKE_SLEEP         seconds a reply takes (default 6, so the page shows workers moving); tests use 0
@@ -14,6 +15,8 @@ FAKE_DECISION      what the decider at a task's end answers: the JSON it gives a
 FAKE_DECIDER_SLEEP seconds the decider takes before it answers (default 0)
 FAKE_DECIDER_BARRIER a folder: each decider call adds a file to it and answers once two have (at most 5s),
                    so two tasks decide at the same moment
+FAKE_SUMMARY       what a call summarizing a task's board answers (default SUMMARY), or "fail": an error on
+                   stderr, exit 1 and no answer; FAKE_SUMMARY_SLEEP seconds it takes first (default 0)
 FAKE_CLAUDE_LOG    append one JSON line per call: argv, stdin, cwd, PATH, and appended: what its
                    --append-system-prompt-file held as the call began (None without one). A call whose file is
                    missing logs None, then exits 1 before it does anything else, as claude does
@@ -42,6 +45,8 @@ from pathlib import Path
 from typing import Any
 
 PLAYBOOK_WORKER = "You are an AI agent doing real work"
+BOARD_SUMMARY = "You summarize a task's board"  # how a board summary call's system prompt starts
+SUMMARY = "The team worked the task."  # what that call answers unless FAKE_SUMMARY says otherwise
 VERSION = "2.1.0 (Claude Code)"  # what --version prints unless FAKE_CLAUDE_VERSION says otherwise
 SIGN_IN_LINK = "https://claude.ai/oauth/authorize?code=FAKE-SIGN-IN-LINK"  # a one-time link: tests check none leaks
 SKILL_MD = "```\n---\nname: whatever\ndescription: Use when shipping a fix\n---\n## Steps\n1. Airflow\n```"
@@ -231,8 +236,16 @@ def main() -> int:
         delta({"type": "input_json_delta", "partial_json": json.dumps(ans)})
         emit({"type": "result", "is_error": False, "total_cost_usd": 0, "structured_output": ans})
         return 0
-    if "--include-partial-messages" in argv:  # a job's text answer: a plan, or a SKILL.md to clean up
-        text = PLAN if any(v.startswith(PLAYBOOK_WORKER) for v in values(argv, "--system-prompt")) else SKILL_MD
+    if "--include-partial-messages" in argv:  # a job's text answer: a board's summary, a plan, or a SKILL.md
+        systems = values(argv, "--system-prompt")
+        if any(v.startswith(BOARD_SUMMARY) for v in systems):
+            time.sleep(float(os.environ.get("FAKE_SUMMARY_SLEEP") or 0))
+            text = os.environ.get("FAKE_SUMMARY") or SUMMARY
+            if text == "fail":
+                print("error: overloaded", file=sys.stderr)
+                return 1
+        else:
+            text = PLAN if any(v.startswith(PLAYBOOK_WORKER) for v in systems) else SKILL_MD
         for ln in text.split("\n"):
             delta({"type": "text_delta", "text": ln + "\n"})
         emit({"type": "result", "is_error": False, "total_cost_usd": 0, "result": text})
@@ -244,17 +257,18 @@ def main() -> int:
         return 0
 
     last = argv[-1] if argv else ""
-    if out_format == "stream-json":  # a watcher run: what it did, step by step, then its report
-        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the sources."}]}})
-        emit(
-            {
-                "type": "assistant",
-                "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]},
-            }
-        )
-        emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": "a.txt\nb.txt"}]}})
+    if out_format == "stream-json":  # a watcher run: what it did, step by step, then its report, in a new session
+        sid = str(uuid.uuid4())
+        save_turn(argv, sid, last)
+        emit({"type": "system", "subtype": "init", "session_id": sid})
+        reading = {"content": [{"type": "text", "text": "Reading the sources."}]}
+        emit({"type": "assistant", "message": reading, "session_id": sid})
+        tool = {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}
+        emit({"type": "assistant", "message": tool, "session_id": sid})
+        listed = {"content": [{"type": "tool_result", "content": "a.txt\nb.txt"}]}
+        emit({"type": "user", "message": listed, "session_id": sid})
         time.sleep(pause)
-        emit({"type": "result", "is_error": False, "result": f"fake report on: {last[:60]}"})
+        emit({"type": "result", "is_error": False, "result": f"fake report on: {last[:60]}", "session_id": sid})
         return 0
 
     sid = flag(argv, "--session-id") if "--session-id" in argv else flag(argv, "--resume")

@@ -74,16 +74,8 @@ def so_far() -> dict[str, Any]:
 
 
 def _version() -> str | None:
-    """The version `claude --version` printed first ("2.1.358 (Claude Code)" gives 2.1.358), or None when it did not
-    run or printed nothing."""
-    try:
-        r = claude.version()
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    lines = r.stdout.strip().splitlines()
-    if r.returncode != 0 or not lines:
-        return None
-    return board.clean(re.sub(r"\s*\(Claude Code\)\s*$", "", lines[0]))[:100] or None
+    """The installed Claude Code's version, asked each time: an install or an update may have just changed it."""
+    return claude.installed_version()
 
 
 def _logged_in() -> bool:

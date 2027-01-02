@@ -14,14 +14,21 @@ from typing import Any
 
 import pytest
 
-from ai_fact import memory, orchestrator, paths
+from ai_fact import board, memory, orchestrator, paths
 from ai_fact import playbooks as pb
 from tests.conftest import Sandbox, script
 
 Step = dict[str, Any]
 DEV: Step = {"who": "a1", "name": "dev", "do": "fix it"}
 REV: Step = {"who": "a2", "name": "rev", "do": "review it"}
+OPS: Step = {"who": "a1", "name": "ops", "do": "ship it"}
 HUMAN: Step = {"who": "human", "name": "human", "do": "merge the PR"}
+KILLED = "(killed)"  # a scripted reply that stops the run at that step, as a kill or the page's Stop does
+LOOP_LINE = (
+    "This step is part of a review loop. The loop ends when a step's very last line is exactly LOOKS GOOD: write "
+    "that line only when your step is a review that found nothing that must change.\n"
+    "Do it, then end with a one-line summary for the next agent."
+)
 
 
 @dataclass
@@ -33,9 +40,12 @@ class Agents:
 
     def __call__(self, step: Step, prompt: str, meeting: bool = False) -> str:
         name = step.get("name") or "agent"
-        self.asked.append((name, prompt, meeting))
         said = self.replies.get(name, [f"{name} did it"])
-        return said.pop(0) if len(said) > 1 else said[0]
+        reply = said.pop(0) if len(said) > 1 else said[0]
+        if reply == KILLED:
+            raise KeyboardInterrupt
+        self.asked.append((name, prompt, meeting))
+        return reply
 
     def steps(self) -> list[str]:
         return [a for a, _, meeting in self.asked if not meeting]
@@ -58,7 +68,7 @@ def agents(monkeypatch: pytest.MonkeyPatch) -> Agents:
 def notes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """What the note-taker was handed, instead of asking claude for playbook changes."""
     calls: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(pb, "meeting_notes", lambda *a, **kw: calls.append(a) or ([], []))
+    monkeypatch.setattr(pb, "meeting_notes", lambda *a, **kw: calls.append((*a, kw)) or ([], []))
     return calls
 
 
@@ -111,8 +121,16 @@ def test_an_old_run_spec_with_no_effort_keeps_medium() -> None:
     assert argv_of({})[1:5] == ["--model", "opus", "--effort", "medium"], "an old run-spec with no effort keeps medium"
 
 
-@pytest.mark.usefixtures("echo")
-def test_an_agents_first_step_makes_its_session_with_its_persona_and_the_next_resumes_it(sandbox: Sandbox) -> None:
+@pytest.mark.parametrize(
+    ("version", "snapshot"),
+    [("2.1.267 (Claude Code)", ["--system-prompt-snapshot", "off"]), ("2.1.266 (Claude Code)", [])],
+    ids=["new", "old"],
+)
+def test_an_agents_persona_goes_on_every_turn_of_its_session_as_the_file_is_now(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, version: str, snapshot: list[str]
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    monkeypatch.setenv("FAKE_CLAUDE_OPTIONS", json.dumps({"--system-prompt-snapshot": "2.1.267"}))  # older: refused
     persona = sandbox.home / ".claude" / "agents" / "dev.md"
     persona.parent.mkdir(parents=True)
     persona.write_text("You are dev, a careful developer.")
@@ -122,21 +140,29 @@ def test_an_agents_first_step_makes_its_session_with_its_persona_and_the_next_re
         "model": "sonnet",
         "tools": ["Bash(ai-fact memory *)"],
     }
-    first = orchestrator.ask(step, "fix it").splitlines()
+    assert orchestrator.ask(step, "fix it").startswith("fake reply")
     sid = json.loads(sessions(sandbox).read_text())["dev"]
-    assert first == [
+    persona.write_text("You are dev. Edited on the page.")
+    assert orchestrator.ask(step, "next").startswith("fake reply")
+    assert orchestrator.ask(step, "what did this run teach you?", meeting=True).startswith("fake reply")
+    asked, made, resumed, forked = [c["argv"] for c in sandbox.claude_calls()]
+    assert asked == ["--version"], "asked once for this process's turns"
+    assert made == [
         *["-p", "--model", "sonnet", "--effort", "medium", "--restricted", "--tools", "Bash"],
         *["--permission-mode", "dontAsk", "--allowedTools", "Bash(ai-fact memory *)"],
-        *["--session-id", sid, "--append-system-prompt", "You are dev, a careful developer.", "fix it"],
+        *["--session-id", sid, "--append-system-prompt", "You are dev, a careful developer.", *snapshot, "fix it"],
     ]
-    second = orchestrator.ask(step, "next").splitlines()
-    assert second[-3:] == ["--resume", sid, "next"]
-    assert "--append-system-prompt" not in second
+    edited = ["--append-system-prompt", "You are dev. Edited on the page.", *snapshot]
+    assert resumed[resumed.index("--resume") :] == ["--resume", sid, *edited, "next"]
+    fork = ["--resume", sid, "--fork-session", "--no-session-persistence", *edited, "what did this run teach you?"]
+    assert forked[forked.index("--resume") :] == fork
 
 
 @pytest.mark.usefixtures("echo")
-def test_a_missing_persona_file_is_no_persona(sandbox: Sandbox) -> None:
+def test_a_missing_or_unreadable_persona_file_is_no_persona(sandbox: Sandbox) -> None:
     assert "--append-system-prompt" not in argv_of({"agentFile": "~/.claude/agents/gone.md"})
+    (sandbox.home / ".claude" / "agents" / "folder.md").mkdir(parents=True)
+    assert "--append-system-prompt" not in argv_of({"agentFile": "~/.claude/agents/folder.md"})
 
 
 def test_a_failed_resume_starts_the_agent_a_fresh_session(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,7 +437,9 @@ def test_a_step_shown_library_playbooks_may_run_the_command_that_reads_one_and_a
     skill("rotate-signing-keys", "rotates the signing keys with no downtime")
     sandbox.spec("keys", {"steps": [KEYS, REV]})
     assert run("keys") == 0
-    dev, rev = [c["argv"] for c in sandbox.claude_calls() if "--fork-session" not in c["argv"]]
+    dev, rev = [
+        c["argv"] for c in sandbox.claude_calls() if c["argv"] != ["--version"] and "--fork-session" not in c["argv"]
+    ]
     assert f"{LIBRARY}- rotate-signing-keys (rotate-signing-keys): " in dev[-1], "the prompt, claude's last argument"
     assert allowed(dev) == ["Bash(ai-fact board post keys PROJ-1 1 *)", "Bash(ai-fact playbooks read *)"]
     assert LIBRARY not in rev[-1], "nothing in the library fits reviewing"
@@ -608,21 +636,200 @@ def test_a_needs_you_reply_is_a_gate_and_needs_your_review_is_not(
     assert lines(sandbox.data / "runs.jsonl")[-1]["status"] == "needs-you"
     progress = [(r["step"], r["who"], r["status"]) for r in lines(sandbox.data / "runs" / "progress.jsonl")]
     assert progress[-2:] == [(2, "rev", "needs-you"), (3, "done", "needs-you")]
-    assert not (sandbox.data / "runs" / "fix__PROJ-1.state.json").exists(), (
-        "a gate keeps no cursor: the re-run starts over"
-    )
+    state = sandbox.data / "runs" / "fix__PROJ-1.state.json"
+    assert json.loads(state.read_text())["i"] == 1, "the re-run does the gate's step again"
+    agents.replies["rev"] = ["the person approved it: written"]
+    assert run("fix") == 0
+    assert "(resuming fix PROJ-1 at step 2)" in capsys.readouterr().out
+    assert agents.steps() == ["dev", "rev", "rev", "dev"]
+    assert not state.exists()
+
+
+def killed(slug: str, key: str = "PROJ-1") -> dict[str, Any]:
+    """One run of slug that a scripted reply kills mid-step: the cursor it left."""
+    with pytest.raises(KeyboardInterrupt):
+        orchestrator.main([slug, key])
+    cursor: dict[str, Any] = json.loads(paths.run_state(slug, key).read_text())
+    return cursor
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_run_killed_during_step_3_of_4_resumes_at_step_3(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agents.replies["ops"] = [KILLED, "shipped"]
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS, dict(REV, name="qa", do="check prod")]})
+    cursor = killed("fix")
+    assert (cursor["i"], cursor["hist"]) == (2, [[1, "dev", "dev did it"], [2, "rev", "rev did it"]])
+    capsys.readouterr()
+    assert run("fix") == 0
+    assert "(resuming fix PROJ-1 at step 3)" in capsys.readouterr().out
+    assert agents.steps() == ["dev", "rev", "ops", "qa"]
+    assert "[rev] rev did it" in agents.prompts("ops")[0]
+    assert not paths.run_state("fix", "PROJ-1").exists(), "a task that ends deletes its cursor"
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_loop_that_goes_back_saves_its_first_step_and_the_rounds_so_far(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agents.replies |= {"dev": ["dev 1", KILLED, "dev 2"], "rev": ["one more fix"]}
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS], "loop": {"from": 1, "to": 2, "max": 5}})
+    cursor = killed("fix")
+    assert (cursor["i"], cursor["rounds"]) == (0, 1)
+    agents.replies["rev"] = ["Checked it.\nLOOKS GOOD"]
+    capsys.readouterr()
+    assert run("fix") == 0
+    out = capsys.readouterr().out
+    assert "(resuming fix PROJ-1 at step 1)" in out
+    assert "(loop round 2: clean at step 2, on to step 3)" in out, "the count went on from the cursor"
+    assert agents.steps() == ["dev", "rev", "dev", "rev", "ops"]
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_clean_review_saves_the_step_after_the_loop(sandbox: Sandbox, agents: Agents) -> None:
+    agents.replies |= {"rev": ["LOOKS GOOD"], "ops": [KILLED, "shipped"]}
+    sandbox.spec("fix", {"steps": [DEV, REV, dict(REV, name="docs"), OPS], "loop": {"from": 1, "to": 3, "max": 3}})
+    assert killed("fix")["i"] == 3, "step 4"
+    assert run("fix") == 0
+    assert agents.steps() == ["dev", "rev", "ops"]
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_run_killed_right_after_it_resumes_keeps_its_cursor(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sandbox.spec("ship", {"steps": [DEV, HUMAN, REV]})
+    assert run("ship") == 1
+    state = paths.run_state("ship", "PROJ-1")
+    cursor = state.read_text()
+    agents.replies["rev"] = [KILLED, "checked the deploy"]
+    killed("ship")
+    assert state.read_text() == cursor, "the cursor it resumed from"
+    capsys.readouterr()
+    assert run("ship") == 0
+    assert "(resuming ship PROJ-1 at step 3)" in capsys.readouterr().out
+    assert agents.steps() == ["dev", "rev"]
+    assert not state.exists()
+
+
+def test_a_cursor_that_cannot_be_written_whole_leaves_no_temp_file(
+    sandbox: Sandbox, agents: Agents, notes: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox.spec("fix", {"steps": [DEV, REV]})
+    real = orchestrator.os.replace
+
+    def refuse(src: Any, dst: Any) -> None:
+        if str(dst).endswith(".state.json"):
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+
+    monkeypatch.setattr(orchestrator.os, "replace", refuse)
+    assert run("fix") == 0, "a cursor it cannot save never stops the run"
+    assert agents.steps() == ["dev", "rev"]
+    assert [f.name for f in (sandbox.data / "runs").iterdir() if "state" in f.name] == []
 
 
 @pytest.mark.usefixtures("notes")
 def test_a_review_loop_goes_back_until_it_looks_good(
     sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    agents.replies["rev"] = ["one more fix", "looks good to me"]  # any case
-    sandbox.spec("fix", {"steps": [DEV, REV, dict(DEV, name="ops", do="ship")], "loop": {"from": 1, "to": 2, "max": 5}})
+    agents.replies["rev"] = ["one more fix", "Checked the fix.\nlooks good"]  # any case
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS], "loop": {"from": 1, "to": 2, "max": 5}})
     assert run("fix") == 0
     assert agents.steps() == ["dev", "rev", "dev", "rev", "ops"]
-    assert capsys.readouterr().out.count("(loop round 1: not clean yet, back to step 1)") == 1
+    out = capsys.readouterr().out
+    assert out.count("(loop round 1: not clean yet, back to step 1)") == 1
+    assert out.count("(loop round 2: clean at step 2, on to step 3)") == 1
     assert "[rev] one more fix" in agents.prompts("dev")[1], "the second round hears the review"
+    done = [r["rounds"] for r in lines(sandbox.data / "runs" / "progress.jsonl") if r["who"] == "done"]
+    assert done == [2], "two rounds"
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        'The rule: end with "LOOKS GOOD" when it is clean.\nIt is not: the null check is missing.',
+        "LOOKS GOOD\nexcept the test, which must change",
+        "Checked it.\nnot LOOKS GOOD",
+        "done. LOOKS GOOD",
+    ],
+    ids=["quoted", "not-last", "not", "same-line"],
+)
+@pytest.mark.usefixtures("notes")
+def test_a_looks_good_that_is_not_the_last_line_on_its_own_does_not_end_the_loop(
+    sandbox: Sandbox, agents: Agents, review: str
+) -> None:
+    agents.replies["rev"] = [review]
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS], "loop": {"from": 1, "to": 2, "max": 3}})
+    assert run("fix") == 0
+    assert agents.steps() == ["dev", "rev"] * 3 + ["ops"]
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_clean_review_ends_its_round_and_the_rest_of_the_round_does_not_run(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agents.replies["rev"] = ["Checked the diff.\n\n**LOOKS GOOD**\n\n"]
+    docs = dict(REV, name="docs", do="review the docs")
+    sandbox.spec("fix", {"steps": [DEV, REV, docs, OPS], "loop": {"from": 1, "to": 3, "max": 3}})
+    assert run("fix") == 0
+    assert agents.steps() == ["dev", "rev", "ops"]
+    assert "(loop round 1: clean at step 2, on to step 4)" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_clean_reply_at_the_loops_first_step_skips_its_last(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agents.replies["dev"] = ["Nothing to fix here.\n> Looks good."]
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS], "loop": {"from": 1, "to": 2, "max": 3}})
+    assert run("fix") == 0
+    assert agents.steps() == ["dev", "ops"]
+    assert "(loop round 1: clean at step 1, on to step 3)" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("notes")
+def test_a_looks_good_from_a_step_outside_the_loop_neither_skips_it_nor_goes_back(
+    sandbox: Sandbox, agents: Agents, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only a step from loop.from to loop.to ends a round: a clean reply before the loop must not skip it, and one
+    after it must not send the task back to loop.to + 1, which is that same step."""
+    agents.replies |= {"dev": ["Fixed it.\nLOOKS GOOD"], "ops": ["Shipped it.\nLOOKS GOOD", "NEEDS YOU: ops ran twice"]}
+    docs = dict(REV, name="docs", do="review the docs")
+    sandbox.spec("fix", {"steps": [DEV, REV, docs, OPS], "loop": {"from": 2, "to": 3, "max": 1}})
+    assert run("fix") == 0
+    assert agents.steps() == ["dev", "rev", "docs", "ops"]
+    assert "clean at step" not in capsys.readouterr().out
+    done = [r["rounds"] for r in lines(sandbox.data / "runs" / "progress.jsonl") if r["who"] == "done"]
+    assert done == [1], "one round, not clean, at the cap"
+
+
+@pytest.mark.usefixtures("notes")
+def test_only_a_step_inside_the_loop_is_told_how_the_loop_ends(sandbox: Sandbox, agents: Agents) -> None:
+    sandbox.spec("fix", {"steps": [DEV, REV, OPS], "loop": {"from": 1, "to": 2, "max": 1}})
+    assert run("fix") == 0
+    [dev], [rev], [ops] = agents.prompts("dev"), agents.prompts("rev"), agents.prompts("ops")
+    assert LOOP_LINE in dev
+    assert LOOP_LINE in rev
+    assert "review loop" not in ops
+    sandbox.spec("flat", {"steps": [DEV]})
+    assert run("flat") == 0
+    assert "review loop" not in agents.prompts("dev")[-1], "no loop"
+
+
+@pytest.mark.parametrize(
+    ("reply", "clean"),
+    [
+        *[("LOOKS GOOD", True), ("looks good", True), ("**LOOKS GOOD**", True), ("`Looks Good`", True)],
+        *[("> LOOKS GOOD.", True), ("# looks good!", True), ("Checked.\n\n  LOOKS GOOD  \n\n", True)],
+        *[("_LOOKS GOOD_ .", True), ("NOT LOOKS GOOD", False), ("Looks good except the test", False)],
+        *[("LOOKS GOOD\nbut fix the test", False), ("LOOKS GOOD..", False), ("LOOKS GOOD!!", False)],
+        *[("", False), ("\n \n", False), ("LOOKS  GOOD", False), ("done. LOOKS GOOD", False)],
+    ],
+)
+def test_a_reply_is_clean_only_when_its_last_line_is_looks_good(reply: str, clean: bool) -> None:
+    assert orchestrator._looks_good(reply) is clean
 
 
 @pytest.mark.parametrize(
@@ -649,15 +856,21 @@ def test_a_run_with_no_agents_has_no_meeting(
 
 
 def test_each_agent_speaks_once_then_answers_everyone(agents: Agents, notes: list[tuple[Any, ...]]) -> None:
+    for k, who, out in HIST:
+        board.post("w", "PROJ-1", who, out, step=k, kind="step")
     agents.replies |= {"dev": ["check the logs first"], "rev": ["y" * 2000]}
-    orchestrator.meeting([DEV, HUMAN, REV, dict(DEV, do="again")], "w", "PROJ-1", HIST)
+    lost = [board.entry("rev", "the reply the board lost", step=3, kind="step")]
+    shown = board.prompt_text("w", "PROJ-1", lost)  # before the meeting posts its outcome
+    assert shown == "[dev] " + "x" * 400 + " so: fixed it\n[rev] LOOKS GOOD\n[rev] the reply the board lost"
+    orchestrator.meeting([DEV, HUMAN, REV, dict(DEV, do="again")], "w", "PROJ-1", HIST, lost=lost)
     turns = agents.meeting_turns()
     assert [t.split(":", 1)[0] for t in turns] == ["Team meeting"] * 2 + ["Team meeting, second round"] * 2
     assert "its agents (dev, rev) meet in the square" in turns[0]
+    assert f"(each step's reply and what the team posted):\n{shown}\n\nThis task's numbers:\n" in turns[0]
+    [(wf, key, said, run_said, kw)] = notes
     ran = "step 1 [dev]: " + "x" * 287 + " so: fixed it\nstep 2 [rev]: LOOKS GOOD"  # the last 300 characters of each
-    assert f"What each step did (the end of its reply):\n{ran}\n\n" in turns[0]
-    [(wf, key, said, run_said)] = notes
-    assert (wf, key, run_said) == ("w", "PROJ-1", ran), "the note-taker hears the same steps"
+    assert (wf, key, run_said) == ("w", "PROJ-1", ran), "the note-taker hears each step's end"
+    assert kw["board_text"] == shown, "and the board the agents heard"
     assert [w for w, _ in said] == ["dev", "rev", "dev", "rev"]
     assert said[1][1] == "y" * 1500, "what each says is capped"
     assert said[3][1] == "(answering everyone) " + "y" * 500, "what each says is capped"
