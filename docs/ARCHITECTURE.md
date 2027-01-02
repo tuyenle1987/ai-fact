@@ -258,6 +258,11 @@ Each screen syncs the statuses when it opens and every 15 seconds, and redraws f
 `GET /api/progress` each time: a task continued from a terminal can stop at a later step with no
 status change. It also compares the page's own statuses every second, which ▶ Continue changes.
 
+The city joins two buildings with an assembly line when a task finished in one can move to the
+other: when one's `next` lists the other, by the run-spec's rule (`nextOf`; `web/src/lines.ts`
+holds the pairs, the route and the ride). Its scooter carries a parcel toward the building a task
+moves to and rides back empty, or carries it both ways when each lists the other.
+
 Every claude call is built in `claude.py` and runs with the data dir as its working directory,
 and with the data dir's `bin/` first on PATH: it holds one `ai-fact` that runs this install, so
 the commands in a prompt reach it, and nothing else (no venv `python3`) is put ahead of the

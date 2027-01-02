@@ -176,7 +176,7 @@ export function genWorkflowTrigger(w: Workflow): string {
 }
 
 /** The workflows a task finished in w may move to, as its run-spec names them: each one that still exists, never w. */
-function nextOf(w: Workflow): { id: string; slug: string; name: string; desc: string }[] {
+export function nextOf(w: Workflow): { id: string; slug: string; name: string; desc: string }[] {
   return (w.next || [])
     .filter((id) => id !== w.id)
     .map((id) => state.workflows.find((x) => x.id === id))

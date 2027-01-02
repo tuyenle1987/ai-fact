@@ -311,3 +311,27 @@ test("the Linux check's capture skips a 404 for /favicon.ico, as the Mac check d
   await expect.poll(() => page.evaluate(statuses, new URL("/favicon.ico", page.url()).href)).toContain(404);
   expect(await capture(page)).toEqual([]);
 });
+
+test("with connected factories the city draws for 3 s in WebGL with no page error, and a click on a factory still enters it", async ({ page }) => {
+  // the starter examples with next links, made up here: along the first row, across the rows, and one both ways. The
+  // state this page saves stays here. What the city draws and moves for the lines is checked in test/city.test.ts.
+  const next: Record<string, string[]> = {
+    "wf-bug": ["wf-support"],
+    "wf-feature": ["wf-incident"],
+    "wf-support": ["wf-prsweep"],
+    "wf-incident": ["wf-feature"],
+  };
+  await page.route("**/api/state", async (r) => {
+    if (r.request().method() !== "GET") return r.fulfill({ json: { ok: true } });
+    const res = await r.fetch();
+    const s = (await res.json()) as { workflows: { id: string }[] };
+    await r.fulfill({ response: res, json: { ...s, workflows: s.workflows.map((w) => ({ ...w, next: next[w.id] ?? [] })) } });
+  });
+  await advisorSeen(page);
+  await page.goto("/");
+  await expect(page.locator("#city-stage canvas")).toHaveCount(1);
+  await page.waitForTimeout(3000); // the scooters ride in the city's draw loop: afterEach fails the test on any page error
+  const at = await onCityScreen(page, new Vector3(14, (1.6 + 3 * 0.5) / 2, 0)); // the 3rd starter workflow, as above
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator("#hud-name")).toHaveText("🏭 Support escalation triage");
+});

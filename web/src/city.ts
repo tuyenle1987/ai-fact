@@ -1,5 +1,6 @@
 /* ---------- SimCity-style city view ---------- */
 import * as THREE from "three";
+import { BELT, GAP, links, ride, ridden, route } from "./lines";
 import { askMark, bob, box, cone, dropMark, person, walk } from "./people";
 import { state } from "./state";
 import { agentOf, wfAgentIds, wfSteps } from "./workflow";
@@ -59,7 +60,6 @@ export function city3d(
   scene.add(dl);
 
   const cols = Math.max(1, Math.ceil(Math.sqrt(wfs.length || 1))),
-    GAP = 7,
     rows = Math.ceil((wfs.length || 1) / cols);
   const cx = ((cols - 1) * GAP) / 2,
     cz = ((rows - 1) * GAP) / 2,
@@ -162,6 +162,49 @@ export function city3d(
     rd.position.set(cx, 0.03, r * GAP - GAP / 2);
     scene.add(rd);
   }
+  // a line between each two connected factories (lines.ts): a low belt along the roads, and a scooter riding it
+  const beltMat = new THREE.MeshStandardMaterial({ color: dark ? 0x2a2f35 : 0xcfd4da }),
+    rollGeo = new THREE.CylinderGeometry(0.06, 0.06, BELT, 10),
+    rollMat = new THREE.MeshStandardMaterial({ color: dark ? 0x3a4048 : 0xaeb4bc }),
+    wheelGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.05, 12),
+    wheelMat = new THREE.MeshStandardMaterial({ color: 0x1b1f27 });
+  const riders = links().map((l, k) => {
+    const pts = route(l.a, l.b, cols, k);
+    pts.slice(1).forEach((q, i) => {
+      const p = pts[i],
+        len = Math.abs(q.x - p.x) + Math.abs(q.z - p.z),
+        alongX = p.z === q.z;
+      // half the belt width longer at both ends, so the corners fill
+      const belt = new THREE.Mesh(new THREE.BoxGeometry(alongX ? len + BELT : BELT, 0.16, alongX ? BELT : len + BELT), beltMat);
+      belt.position.set((p.x + q.x) / 2, 0.08, (p.z + q.z) / 2);
+      scene.add(belt);
+      for (let u = 0.3; u <= len - 0.3; u += 0.6) {
+        const r = new THREE.Mesh(rollGeo, rollMat);
+        r.rotation.set(alongX ? Math.PI / 2 : 0, 0, alongX ? 0 : Math.PI / 2); // across the belt
+        r.position.set(p.x + ((q.x - p.x) * u) / len, 0.15, p.z + ((q.z - p.z) * u) / len);
+        scene.add(r);
+      }
+    });
+    // the scooter faces +z: a deck on two wheels, the handlebar post at the front, the parcel on the deck behind it
+    const sc = new THREE.Group(),
+      deck = box(0.2, 0.05, 0.6, 0xf0501e),
+      post = box(0.05, 0.5, 0.05, 0xf0501e),
+      bar = box(0.32, 0.05, 0.05, 0xf0501e),
+      parcel = box(0.24, 0.2, 0.24, 0xcf9a4a);
+    deck.position.y = 0.16;
+    post.position.set(0, 0.43, 0.25);
+    bar.position.set(0, 0.68, 0.25);
+    parcel.position.set(0, 0.285, -0.1);
+    sc.add(deck, post, bar, parcel);
+    for (const z of [-0.22, 0.22]) {
+      const wh = new THREE.Mesh(wheelGeo, wheelMat);
+      wh.rotation.z = Math.PI / 2;
+      wh.position.set(0, 0.07, z);
+      sc.add(wh);
+    }
+    scene.add(sc);
+    return { sc, parcel, pts, both: l.both, k };
+  });
   const sun = new THREE.Mesh(new THREE.SphereGeometry(1.4, 20, 16), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
   scene.add(sun);
   const hall = box(3.4, 3.4, 3.4, 0xd9a441);
@@ -348,6 +391,12 @@ export function city3d(
       m.wk.position.z = nz;
       if (vx || vz) m.wk.rotation.y = Math.atan2(vx, vz);
       walk(m.wk, t * 7 + m.ph, true);
+    });
+    riders.forEach((r) => {
+      const at = ride(r.pts, ridden(r.pts, r.k, t), r.both);
+      r.sc.position.set(at.x, 0.2, at.z); // on top of the belt
+      r.sc.rotation.y = Math.atan2(at.dx, at.dz);
+      r.parcel.visible = at.parcel;
     });
     marks.forEach((m) => bob(m, t));
     const dayT = (Math.sin(t * 0.07) + 1) / 2,

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BELT, SPEED, links, ride, ridden, route, routeLength } from "../src/lines";
 import { paintCity } from "../src/screens/city";
 import { app, norm, replaceState, state } from "../src/state";
+import type { Workflow } from "../src/types";
 import { ui } from "../src/ui";
 
 // jsdom has no WebGL: the real city, drawn by a renderer that draws nothing
@@ -49,10 +51,10 @@ beforeEach(() => {
   scene = made.mock.instances[0];
 });
 
-/** The pointer is over this object from now on: every ray goes from the camera through its middle. */
-function aimAt(target: THREE.Object3D): void {
+/** The pointer is over this object, or this point, from now on: every ray goes from the camera through its middle. */
+function aimAt(target: THREE.Object3D | THREE.Vector3): void {
   scene?.updateMatrixWorld(true);
-  const at = new THREE.Box3().setFromObject(target).getCenter(new THREE.Vector3());
+  const at = target instanceof THREE.Vector3 ? target : new THREE.Box3().setFromObject(target).getCenter(new THREE.Vector3());
   vi.spyOn(THREE.Raycaster.prototype, "setFromCamera").mockImplementation(function (this: THREE.Raycaster, _xy, cam) {
     this.ray.origin.copy(cam.position);
     this.ray.direction.copy(at).sub(cam.position).normalize();
@@ -61,8 +63,8 @@ function aimAt(target: THREE.Object3D): void {
 
 const canvas = () => document.querySelector("#city-stage canvas") as HTMLCanvasElement;
 
-/** A click on the screen that lands on this object. */
-function clickOn(target: THREE.Object3D): void {
+/** A click on the screen that lands on this object, or this point. */
+function clickOn(target: THREE.Object3D | THREE.Vector3): void {
   aimAt(target);
   canvas().dispatchEvent(new MouseEvent("pointerdown", { clientX: 5, clientY: 5 }));
   canvas().dispatchEvent(new MouseEvent("pointerup", { clientX: 5, clientY: 5 }));
@@ -239,5 +241,136 @@ describe("agents in the city", () => {
     drag(agent("a1"), find("mainhall"));
     expect(agent("a1").position.equals(at)).toBe(true);
     expect(document.getElementById("city-form")?.style.display).not.toBe("flex");
+  });
+});
+
+describe("assembly lines in the city", () => {
+  let frame: FrameRequestCallback | undefined, camera: THREE.Camera | undefined;
+  const box = (o: THREE.Object3D): THREE.Box3 => new THREE.Box3().setFromObject(o);
+  // jsdom prefers the light color scheme, so the belts are the factory conveyor's light 0xcfd4da
+  const belts = (): THREE.Object3D[] =>
+    scene?.children.filter((o) => o instanceof THREE.Mesh && (o.material as THREE.MeshStandardMaterial).color.getHex() === 0xcfd4da) ?? [];
+  // the one kind of figure in the city that is neither an agent nor the advisor
+  const scooters = (): THREE.Object3D[] =>
+    scene?.children.filter((o) => o instanceof THREE.Group && !o.userData.agent && !o.userData.advisor) ?? [];
+  /** A scooter's highest part: the handlebar, at its front. */
+  const bar = (sc: THREE.Object3D): THREE.Object3D => sc.children.reduce((a, b) => (box(b).max.y > box(a).max.y ? b : a));
+  /** The first mesh of the city that a click aimed at p meets, whether it takes clicks or not. */
+  function firstMesh(p: THREE.Vector3): THREE.Object3D | undefined {
+    aimAt(p);
+    const meshes: THREE.Object3D[] = [];
+    scene?.traverse((o) => {
+      if (o instanceof THREE.Mesh) meshes.push(o);
+    });
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(), camera as THREE.Camera);
+    return ray.intersectObjects(meshes)[0]?.object;
+  }
+  /** It is ms on the clock, and the city draws a frame. */
+  function at(ms: number): void {
+    vi.spyOn(Date, "now").mockReturnValue(ms);
+    frame?.(0);
+    scene?.updateMatrixWorld(true);
+  }
+
+  beforeEach(() => {
+    // 3 across, 2 deep: f0 -> f2 along the row past f1, f1 <-> f4 down one road both ways, f2 -> f3 across the rows,
+    // f3 -> f4 next door. Four lines, on lanes 0, 1, 2 and 0 again
+    const wf = (id: string, next: string): Workflow => ({ id, name: `Works ${id}`, next: [next] });
+    replaceState(
+      norm({
+        playbooks: [],
+        agents: [],
+        workflows: [wf("f0", "f2"), wf("f1", "f4"), wf("f2", "f3"), wf("f3", "f4"), wf("f4", "f1")],
+        tasks: [],
+        skills: [],
+        scripts: "",
+        connectors: [],
+      }),
+    );
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frame = cb;
+      return 1;
+    });
+    vi.spyOn(ui, "paint").mockImplementation(() => {}); // entering a building paints nothing: this city stays
+    const cams = vi.spyOn(THREE, "PerspectiveCamera");
+    vi.spyOn(THREE, "Scene");
+    paintCity();
+    scene = vi.mocked(THREE.Scene).mock.instances.at(-1);
+    camera = cams.mock.instances.at(-1);
+    ui.tab = "city";
+    ui.selFac = null;
+  });
+
+  it("draws one belt along each leg of each line's route, on the line's own lane, and one scooter a line", () => {
+    const lines = links();
+    expect(lines).toEqual([
+      { a: 0, b: 2, both: false },
+      { a: 1, b: 4, both: true },
+      { a: 2, b: 3, both: false },
+      { a: 3, b: 4, both: false },
+    ]);
+    // a leg's belt covers the leg grown by half the belt width on every side, its ends too, so the corners fill
+    const round = (v: number): number => Math.round(v * 1e6) / 1e6,
+      g = BELT / 2;
+    const want = lines.flatMap((l, k) => {
+      const pts = route(l.a, l.b, 3, k);
+      return pts.slice(1).map((q, i) => {
+        const p = pts[i];
+        return JSON.stringify([Math.min(p.x, q.x) - g, Math.max(p.x, q.x) + g, Math.min(p.z, q.z) - g, Math.max(p.z, q.z) + g].map(round));
+      });
+    });
+    const got = belts().map((b) => {
+      const { min, max } = box(b);
+      return JSON.stringify([min.x, max.x, min.z, max.z].map(round));
+    });
+    expect(got.sort()).toEqual(want.sort());
+    for (const b of belts()) expect([round(box(b).min.y), box(b).max.y <= 0.25]).toEqual([0, true]); // on the ground, and low
+    expect(scooters()).toHaveLength(lines.length);
+  });
+
+  it("rides each scooter where lines.ts puts it: on its belt, facing the way it goes, with the parcel on the way to B", () => {
+    const lines = links(),
+      routes = lines.map((l, k) => route(l.a, l.b, 3, k)),
+      top = Math.max(...belts().map((b) => box(b).max.y)),
+      bad: string[] = [],
+      carried = lines.map(() => new Set<boolean>()), // whether each scooter had the parcel, frame by frame
+      trip = (2 * Math.max(...routes.map(routeLength))) / SPEED; // the longest line's round trip, in seconds
+    for (let ms = 0; ms <= trip * 1000; ms += 50) {
+      at(ms);
+      scooters().forEach((sc, k) => {
+        const want = ride(routes[k], ridden(routes[k], k, ms / 1000), lines[k].both),
+          { x, z } = sc.position,
+          front = bar(sc).getWorldPosition(new THREE.Vector3()).sub(sc.position),
+          low = box(sc).min.y,
+          hidden = sc.children.filter((p) => !p.visible).length,
+          say = `line ${k} at ${ms} ms:`;
+        if (Math.hypot(x - want.x, z - want.z) > 1e-6) bad.push(`${say} at ${x}, ${z}, not ${want.x}, ${want.z}`);
+        if (low < top - 1e-6 || low > top + 0.1) bad.push(`${say} its wheels are at ${low}, the belt's top at ${top}`);
+        const facing = (front.x * want.dx + front.z * want.dz) / Math.hypot(front.x, front.z); // 1: the way it goes
+        if (facing < 0.99) bad.push(`${say} faces ${front.x}, ${front.z}, going ${want.dx}, ${want.dz}`);
+        if (hidden !== (want.parcel ? 0 : 1)) bad.push(`${say} ${hidden} parts hidden, with the parcel: ${want.parcel}`);
+        carried[k].add(want.parcel);
+      });
+    }
+    expect(bad.slice(0, 10), `${bad.length} problems`).toEqual([]);
+    // each one-way line rode both trips, full and empty; the both-ways one only full
+    expect(carried.map((s) => [...s].sort())).toEqual([[false, true], [true], [false, true], [false, true]]);
+  });
+
+  it("takes no click on a line: a building behind its belt, or behind its scooter, still opens", () => {
+    const pts = route(1, 4, 3, 1), // line 1 leaves f1 (x 7, z 0) by its wall at x 8.5, on the side the camera starts on
+      foot = new THREE.Vector3(pts[0].x, 0.08, pts[0].z); // the foot of that wall, where the belt runs into it
+    expect(belts()).toContain(firstMesh(foot)); // the click's ray meets the belt before the wall
+    clickOn(foot);
+    expect([ui.tab, ui.selFac]).toEqual(["factory", "f1"]);
+    ui.tab = "city";
+    ui.selFac = null;
+    at(((2 * routeLength(pts) + 0.1 - ridden(pts, 1, 0)) / SPEED) * 1000); // its scooter 0.1 out of that wall, toward f4
+    const sc = scooters()[1],
+      handlebar = box(bar(sc)).getCenter(new THREE.Vector3());
+    expect(firstMesh(handlebar)?.parent).toBe(sc); // the click's ray meets the scooter before the wall
+    clickOn(handlebar);
+    expect([ui.tab, ui.selFac]).toEqual(["factory", "f1"]);
   });
 });

@@ -279,6 +279,10 @@ In the Factory, a building's agents stand at it: an agent works in a building wh
 one of its steps. Agents that run no step walk about. Drag a walking agent onto a building
 to assign it there: pick the step it takes over, or add a step for it.
 
+When a task that finishes in one building can move to another, an assembly line joins the two,
+and a scooter rides it back and forth. It carries a parcel on the trip toward the building the
+task moves to and rides back empty, or carries it both ways when tasks can move both ways.
+
 Once a run's agents have done their last step, they **meet in the square** (you see
 it in the workflow's building). If the workflow ends with a human step, like Merge
 the PR, they meet just before it, so every workflow gets its meeting. Each says what
