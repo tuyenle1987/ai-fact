@@ -297,10 +297,10 @@ def snapshot() -> str:
     doc = saved.load()
     doc = doc if isinstance(doc, dict) else {}
     watchers, hand, tasks, conns = (_records(doc, k) for k in ("playbooks", "skills", "tasks", "connectors"))
-    installed_watchers = [w.get("name") for w in watchers if _exists(paths.run_spec(page_slug(w.get("name"))))]
+    installed_watchers = [w.get("name") for w in watchers if paths.exists(paths.run_spec(page_slug(w.get("name"))))]
     drafts = playbooks.load("drafts.json", {})  # what discovery drafted; a person installs them in Playbooks
     found = [s for s, d in (drafts.items() if isinstance(drafts, dict) else []) if _installed(d)]
-    found += [k.get("name") for k in hand if _exists(paths.skills_dir() / page_slug(k.get("name")) / "SKILL.md")]
+    found += [k.get("name") for k in hand if paths.exists(paths.skills_dir() / page_slug(k.get("name")) / "SKILL.md")]
     ready = [c.get("name") or c.get("type") for c in conns if _one_line(c.get("target"), 200)]
     states = collections.Counter(_one_line(t.get("status"), 20) or "no status" for t in tasks)
     saved_note = "" if paths.config_file().exists() else " (nothing saved yet: the starter examples)"
@@ -327,15 +327,6 @@ def _set(x: Any) -> str:
 
 def _installed(draft: Any) -> bool:
     return isinstance(draft, dict) and draft.get("status") == "installed"
-
-
-def _exists(f: Path) -> bool:
-    """Whether Install wrote f; False when that cannot be told. On Python 3.12 exists() raises instead of answering
-    for a name longer than a file name holds, which a saved name may slug to, or in a folder it may not enter."""
-    try:
-        return f.exists()
-    except OSError:
-        return False
 
 
 def _records(doc: dict[str, Any], key: str) -> list[dict[str, Any]]:

@@ -153,6 +153,23 @@ def test_an_agent_whose_name_has_a_space_reasons_from_the_persona_the_page_insta
     assert r.json()["mode"] == "memory"
 
 
+@pytest.mark.parametrize("agent", ["a " * 127, "dev"], ids=["file-name-too-long", "a-folder-in-its-place"])
+def test_an_agent_whose_persona_cannot_be_read_answers_from_its_memory_alone(
+    api: TestClient, sandbox: Sandbox, agent: str
+) -> None:
+    paths.agents_dir().mkdir(parents=True)  # as `ai-fact setup` makes it
+    (paths.agents_dir() / "dev.md").mkdir()  # a folder where dev's persona would be
+    # "a " * 127 slugs to 253 characters: 256 bytes with .md, one more than a file name holds
+    r = api.post("/api/reason", json={"agent": agent, "q": "hi"})
+    assert r.status_code == 200, r.text
+
+    [call] = sandbox.claude_calls()
+    prompt = call["argv"][-1]
+    assert prompt.startswith("\n\nThis is your memory of what you have done and been asked:\n"), "no persona"
+    answer = f"fake reply (session ) to: {prompt[:60]}\ndone. LOOKS GOOD"
+    assert r.json() == {"agent": agent.strip(), "answer": answer, "used": 0, "mode": "memory"}
+
+
 def test_an_agent_with_a_session_answers_from_a_copy_of_it(api: TestClient, sandbox: Sandbox) -> None:
     sessions(sandbox, {"dev": "s1"})
     memory.remember("dev", "fixed the null check", {}, kind="output")

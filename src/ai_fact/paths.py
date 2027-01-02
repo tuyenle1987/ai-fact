@@ -20,6 +20,15 @@ DEFAULT_MODEL = "minishlab/potion-base-8M"
 PACKAGE = Path(__file__).resolve().parent
 
 
+def exists(f: Path) -> bool:
+    """Whether f is there; False when that cannot be told. On Python 3.12 exists() raises instead of answering for
+    a name longer than a file name holds, which a long name's slug may be, or in a folder it may not enter."""
+    try:
+        return f.exists()
+    except OSError:
+        return False
+
+
 # ---------- the data dir ----------
 
 

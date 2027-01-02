@@ -109,8 +109,9 @@ def _answer(agent: str, q: str, log: Path) -> tuple[dict[str, Any], list[tuple[s
     mem_txt = "\n".join(f"- [{r['at']}] {r['text']}" for r in rec.get("results", [])) or "(no memory yet)"
     persona = ""
     af = paths.agents_dir() / f"{page_slug(agent)}.md"
-    if af.exists():
-        persona = af.read_text()
+    if paths.exists(af):
+        with contextlib.suppress(OSError):  # one it cannot read, such as a folder of that name, is no persona either
+            persona = af.read_text()
     prompt = (
         f"{persona}\n\nThis is your memory of what you have done and been asked:\n{mem_txt}\n\n"
         f"{so_far}Question: {q}\nAnswer in a few sentences, only from your memory. "
